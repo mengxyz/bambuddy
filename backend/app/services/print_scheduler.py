@@ -7874,18 +7874,78 @@ class PrintScheduler:
         external_binding = external_candidate if isinstance(external_candidate, ExternalChamberBinding) else None
         external_active = False
         external_command_grace_deadline: float | None = None
+        model = printer.model or ""
+        has_heater = supports_chamber_heater(model)
+        has_sensor = supports_chamber_temp(model)
+        bed_target: int | None = None
+        do_chamber = chamber_target > 0 and (has_heater or has_sensor or external_binding is not None)
+        preheat_timed_out = False
+
+        async def publish_preheat(
+            phase: str,
+            *,
+            active: bool,
+            bed_current: float | None = None,
+            bed_ready: bool | None = None,
+            chamber_current: float | None = None,
+            chamber_ready: bool | None = None,
+            external_controller_ready: bool | None = None,
+            soak_remaining: int | None = None,
+            soak_ends_at: str | None = None,
+            reason: str | None = None,
+        ) -> None:
+            """Publish preheat progress without ever making MQTT a dispatch dependency."""
+            try:
+                await mqtt_relay.on_preheat_state(
+                    printer_id=printer.id,
+                    printer_name=getattr(printer, "name", "") or "",
+                    printer_serial=getattr(printer, "serial_number", "") or "",
+                    queue_item_id=item.id,
+                    active=active,
+                    phase=phase,
+                    bed={
+                        "current": bed_current,
+                        "target": bed_target,
+                        "ready": bed_ready,
+                    },
+                    chamber={
+                        "current": chamber_current,
+                        "target": chamber_target if chamber_target > 0 else 0,
+                        "mode": chamber_mode,
+                        "ready": chamber_ready,
+                        "sensor_available": has_sensor,
+                        "heater_available": has_heater,
+                        "external": external_binding is not None,
+                        "controller_ready": external_controller_ready,
+                        "source": chamber_source,
+                    },
+                    soak={
+                        "total_seconds": soak_seconds,
+                        "remaining_seconds": soak_remaining,
+                        "ends_at": soak_ends_at,
+                    },
+                    max_wait_seconds=max_wait,
+                    timed_out=preheat_timed_out,
+                    reason=reason,
+                )
+            except Exception:
+                logger.debug("Queue item %s: MQTT preheat state publish failed", item.id, exc_info=True)
+
+        await publish_preheat("preparing", active=True)
         if chamber_mode == "cool" and external_binding is None:
             if explicit_mode == "cool":
                 item.status = "failed"
                 item.error_message = "Chamber COOL was requested, but this printer has no external chamber controller"
                 item.completed_at = datetime.now(timezone.utc)
                 await db.commit()
+                await publish_preheat("failed", active=False, reason=item.error_message)
                 return False
             logger.info(
                 "Queue item %s: COOL profile skipped because printer %s has no external chamber controller",
                 item.id,
                 printer.id,
             )
+            await publish_preheat("skipped", active=False, reason="No external chamber controller is configured")
             return True
         if external_binding is not None and chamber_target > 0:
             if chamber_target > 60:
@@ -7907,14 +7967,23 @@ class PrintScheduler:
                     item.completed_at = datetime.now(timezone.utc)
                     await db.commit()
                     logger.warning("Queue item %s failed before upload: %s", item.id, item.error_message)
+                    await publish_preheat("failed", active=False, reason=item.error_message)
                     return False
                 logger.warning(
                     "Queue item %s: external chamber preheat skipped (non-strict): %s",
                     item.id,
                     external_error,
                 )
+                await publish_preheat(
+                    "skipped",
+                    active=False,
+                    reason=external_error or "External chamber controller is unavailable",
+                )
                 return True
             external_active = True
+            has_heater = True
+            has_sensor = True
+            do_chamber = True
             external_command_grace_deadline = asyncio.get_running_loop().time() + COMMAND_PROPAGATION_GRACE_SECONDS
 
         bed_target = await _queued_plate_bed_temperature(item, archive)
@@ -7931,6 +8000,11 @@ class PrintScheduler:
                     "Queue item %s: preheat skipped — archive has no bed_temperature metadata and no chamber target",
                     item.id,
                 )
+                await publish_preheat(
+                    "skipped",
+                    active=False,
+                    reason="Archive has no bed temperature and no chamber target",
+                )
                 return True
             bed_target = await self._get_int_setting(db, "queue_keep_warm_bed_temp", default=90)
             logger.info(
@@ -7944,9 +8018,9 @@ class PrintScheduler:
         client = printer_manager.get_client(printer.id)
         if client is None:
             logger.warning("Queue item %s: preheat skipped — printer client unavailable", item.id)
+            await publish_preheat("skipped", active=False, reason="Printer client is unavailable")
             return True
 
-        model = printer.model or ""
         has_heater = supports_chamber_heater(model) or external_active
         has_sensor = supports_chamber_temp(model) or external_active
         do_chamber = chamber_target > 0 and (has_heater or has_sensor)
@@ -8005,6 +8079,16 @@ class PrintScheduler:
                                 pin.add("chamber")
                             except Exception as exc:
                                 logger.warning("Queue item %s: fast-path chamber M141 failed: %s", item.id, exc)
+                        await publish_preheat(
+                            "complete",
+                            active=False,
+                            bed_current=float(cur_temps.get("bed", 0) or 0),
+                            bed_ready=True,
+                            chamber_current=float(cur_temps.get("chamber", 0) or 0),
+                            chamber_ready=True,
+                            soak_remaining=0,
+                            reason="Temperature and soak requirements were already satisfied",
+                        )
                         return True
 
         logger.info(
@@ -8022,6 +8106,7 @@ class PrintScheduler:
             max_wait,
             soak_seconds,
         )
+        await publish_preheat("heating", active=True)
 
         # Preheat rollback registry: everything we set below is recorded here so
         # `_dispatch_one`'s finally clause can unwind the whole heating regime
@@ -8039,6 +8124,7 @@ class PrintScheduler:
             self._preheat_pin_bed[printer.id] = bed_target
         except Exception as exc:
             logger.warning("Queue item %s: preheat bed M140 failed: %s", item.id, exc)
+            await publish_preheat("skipped", active=False, reason=f"Bed heater command failed: {exc}")
             return True
 
         # Airduct mode (#1468 follow-up). Models with the cooling/heating flap
@@ -8121,6 +8207,12 @@ class PrintScheduler:
         POLL_INTERVAL = 3.0
         deadline = asyncio.get_event_loop().time() + max_wait
         external_failure_confirmations = 0
+        last_bed_now: float | None = None
+        last_chamber_now: float | None = None
+        last_bed_ready: bool | None = None
+        last_chamber_ready: bool | None = None
+        last_external_ready: bool | None = None
+        external_mode_ready: bool | None = None
 
         def external_session_state(status: dict) -> tuple[bool, bool]:
             assert external_binding is not None
@@ -8176,6 +8268,12 @@ class PrintScheduler:
                                 item.id,
                             )
                             self._stop_preheat_aux_fan(item.id, client, pin)
+                            await publish_preheat(
+                                "cancelled",
+                                active=False,
+                                external_controller_ready=external_mode_ready,
+                                reason="Queue item was cancelled while the external chamber command was applying",
+                            )
                             return False
                         continue
                     # The cached poll is only a signal to confirm directly.
@@ -8205,6 +8303,12 @@ class PrintScheduler:
                                     item.id,
                                 )
                                 self._stop_preheat_aux_fan(item.id, client, pin)
+                                await publish_preheat(
+                                    "cancelled",
+                                    active=False,
+                                    external_controller_ready=external_mode_ready,
+                                    reason="Queue item was cancelled while external chamber state was being confirmed",
+                                )
                                 return False
                             continue
                 else:
@@ -8221,6 +8325,13 @@ class PrintScheduler:
                         await db.commit()
                         logger.warning("Queue item %s failed before upload: %s", item.id, reason)
                         self._stop_preheat_aux_fan(item.id, client, pin)
+                        await publish_preheat(
+                            "failed",
+                            active=False,
+                            chamber_current=external_status.get("current_temperature"),
+                            external_controller_ready=external_mode_ready,
+                            reason=reason,
+                        )
                         return False
                     if external_mode_ready:
                         # Mode/target/fan changed: this is manual takeover, so
@@ -8235,6 +8346,13 @@ class PrintScheduler:
                         await external_chamber_manager.command_off(db, external_binding)
                     logger.warning("Queue item %s: preheat skipped (non-strict): %s", item.id, reason)
                     self._stop_preheat_aux_fan(item.id, client, pin)
+                    await publish_preheat(
+                        "skipped",
+                        active=False,
+                        chamber_current=external_status.get("current_temperature"),
+                        external_controller_ready=external_mode_ready,
+                        reason=reason,
+                    )
                     return True
                 if external_status.get("current_temperature") is not None:
                     temps["chamber"] = external_status["current_temperature"]
@@ -8253,6 +8371,21 @@ class PrintScheduler:
                     else chamber_now <= chamber_target + CHAMBER_TOLERANCE
                 )
 
+            last_bed_now = bed_now
+            last_chamber_now = chamber_now if has_sensor else None
+            last_bed_ready = bed_ok
+            last_chamber_ready = chamber_ok
+            last_external_ready = external_mode_ready if external_active else None
+            await publish_preheat(
+                "heating",
+                active=True,
+                bed_current=last_bed_now,
+                bed_ready=last_bed_ready,
+                chamber_current=last_chamber_now,
+                chamber_ready=last_chamber_ready,
+                external_controller_ready=last_external_ready,
+            )
+
             if bed_ok and chamber_ok:
                 logger.info(
                     "Queue item %s: preheat target reached (bed=%.1f chamber=%.1f) — entering soak",
@@ -8263,6 +8396,7 @@ class PrintScheduler:
                 break
 
             if asyncio.get_event_loop().time() >= deadline:
+                preheat_timed_out = True
                 logger.info(
                     "Queue item %s: preheat max_wait reached (bed=%.1f/%d chamber=%.1f/%d) — falling through to soak",
                     item.id,
@@ -8270,6 +8404,16 @@ class PrintScheduler:
                     bed_target,
                     chamber_now,
                     chamber_target if do_chamber else 0,
+                )
+                await publish_preheat(
+                    "heating",
+                    active=True,
+                    bed_current=last_bed_now,
+                    bed_ready=last_bed_ready,
+                    chamber_current=last_chamber_now,
+                    chamber_ready=last_chamber_ready,
+                    external_controller_ready=last_external_ready,
+                    reason="Maximum temperature wait elapsed; continuing to soak",
                 )
                 break
 
@@ -8279,6 +8423,16 @@ class PrintScheduler:
                     item.id,
                 )
                 self._stop_preheat_aux_fan(item.id, client, pin)
+                await publish_preheat(
+                    "cancelled",
+                    active=False,
+                    bed_current=last_bed_now,
+                    bed_ready=last_bed_ready,
+                    chamber_current=last_chamber_now,
+                    chamber_ready=last_chamber_ready,
+                    external_controller_ready=last_external_ready,
+                    reason="Queue item was cancelled while waiting for temperature",
+                )
                 return False
 
         if soak_seconds > 0:
@@ -8289,6 +8443,7 @@ class PrintScheduler:
             else:
                 remaining = soak_seconds  # no sensor — can't verify history, run full soak
             if remaining > 0:
+                soak_ends_at = (datetime.now(timezone.utc) + timedelta(seconds=remaining)).isoformat()
                 logger.info(
                     "Queue item %s: preheat soak — holding for %ds (of %ds configured; chamber "
                     "has been in range for ~%ds already)",
@@ -8297,12 +8452,34 @@ class PrintScheduler:
                     soak_seconds,
                     soak_seconds - remaining,
                 )
+                await publish_preheat(
+                    "soaking",
+                    active=True,
+                    bed_current=last_bed_now,
+                    bed_ready=last_bed_ready,
+                    chamber_current=last_chamber_now,
+                    chamber_ready=last_chamber_ready,
+                    external_controller_ready=last_external_ready,
+                    soak_remaining=remaining,
+                    soak_ends_at=soak_ends_at,
+                )
                 if not await self._preheat_sleep(item.id, remaining):
                     logger.info(
                         "Queue item %s: preheat aborted — item cancelled or deleted during soak",
                         item.id,
                     )
                     self._stop_preheat_aux_fan(item.id, client, pin)
+                    await publish_preheat(
+                        "cancelled",
+                        active=False,
+                        bed_current=last_bed_now,
+                        bed_ready=last_bed_ready,
+                        chamber_current=last_chamber_now,
+                        chamber_ready=last_chamber_ready,
+                        external_controller_ready=last_external_ready,
+                        soak_remaining=remaining,
+                        reason="Queue item was cancelled during heat soak",
+                    )
                     return False
             else:
                 logger.info(
@@ -8314,6 +8491,16 @@ class PrintScheduler:
 
         self._stop_preheat_aux_fan(item.id, client, pin)
         logger.info("Queue item %s: preheat complete — proceeding to upload", item.id)
+        await publish_preheat(
+            "complete",
+            active=False,
+            bed_current=last_bed_now,
+            bed_ready=last_bed_ready,
+            chamber_current=last_chamber_now,
+            chamber_ready=last_chamber_ready,
+            external_controller_ready=last_external_ready,
+            soak_remaining=0,
+        )
         return True
 
     async def _power_on_and_wait(self, plug: SmartPlug, printer_id: int, db: AsyncSession) -> bool:

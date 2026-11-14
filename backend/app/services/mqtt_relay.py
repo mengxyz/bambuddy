@@ -532,6 +532,53 @@ class MQTTRelayService:
             retain=True,
         )
 
+    async def on_preheat_state(
+        self,
+        printer_id: int,
+        printer_name: str,
+        printer_serial: str,
+        queue_item_id: int,
+        *,
+        active: bool,
+        phase: str,
+        bed: dict[str, Any],
+        chamber: dict[str, Any],
+        soak: dict[str, Any],
+        max_wait_seconds: int,
+        timed_out: bool = False,
+        reason: str | None = None,
+    ) -> None:
+        """Publish Bambuddy's retained preheat state for one printer.
+
+        This is intentionally separate from the printer's raw status topic:
+        preheat happens before the firmware knows about the print, and external
+        chamber readiness only exists inside Bambuddy. Retaining the latest
+        state lets Home Assistant and other consumers join mid-soak without
+        waiting for another transition.
+        """
+        if not self.enabled or not self.connected:
+            return
+
+        self._publish(
+            f"{self.topic_prefix}/printers/{printer_serial}/preheat",
+            {
+                "printer_id": printer_id,
+                "printer_name": printer_name,
+                "printer_serial": printer_serial,
+                "queue_item_id": queue_item_id,
+                "active": active,
+                "phase": phase,
+                "bed": bed,
+                "chamber": chamber,
+                "soak": soak,
+                "max_wait_seconds": max_wait_seconds,
+                "timed_out": timed_out,
+                "reason": reason,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            },
+            retain=True,
+        )
+
     async def on_plate_clear_state(
         self,
         printer_id: int,
