@@ -2503,6 +2503,8 @@ export default {
     preheatSoakHelp: 'Tenuta dopo il raggiungimento del target o lo scadere dell\'attesa max.',
     preheatP1AuxFanSpeed: 'Ventola ausiliaria P1 durante il preriscaldamento (%)',
     preheatP1AuxFanSpeedHelp: 'Solo P1P/P1S. 0 la disattiva. Funziona durante riscaldamento e soak per distribuire il calore del piatto, poi si arresta prima del caricamento.',
+    preheatP1HomeAndPark: 'Esegui homing e parcheggia la testina P1 durante il preriscaldamento',
+    preheatP1HomeAndParkHelp: 'Solo P1P/P1S. Esegue un homing completo e sicuro, solleva Z di 10 mm e parcheggia a X230 Y15 prima del riscaldamento e della ventilazione. La stampa esegue poi normalmente un nuovo homing.',
     preheatHardwareTitle: 'Comportamento per stampante:',
     preheatHardwareDetail: 'H2C/H2D/H2D Pro/H2S/X2D/X1E riscaldano attivamente la camera con M141. X1C/P2S leggono la temperatura ma scaldano la camera solo per irraggiamento dal piano. P1S/P1P/A1/A1 Mini non hanno sensore di camera — vale solo il timer di soak.',
     preheatPerItemDesc: 'Riscalda il piano e la camera prima dell\'avvio di questa stampa. Per impostazione predefinita usa l\'interruttore globale in Impostazioni → Workflow.',

@@ -2548,6 +2548,8 @@ export default {
     preheatSoakHelp: '达到目标或最长等待结束后的保持时间。',
     preheatP1AuxFanSpeed: '预热期间的 P1 辅助风扇（%）',
     preheatP1AuxFanSpeedHelp: '仅限 P1P/P1S。设为 0 时禁用。升温和保温期间运行以循环热床热量，并在上传前停止。',
+    preheatP1HomeAndPark: '预热时归零并停靠 P1 工具头',
+    preheatP1HomeAndParkHelp: '仅限 P1P/P1S。执行完整安全归零，将 Z 抬高 10 mm，然后在加热和风扇循环前停靠到 X230 Y15。打印开始时仍会正常再次归零。',
     preheatHardwareTitle: '按打印机的行为：',
     preheatHardwareDetail: 'H2C/H2D/H2D Pro/H2S/X2D/X1E 通过 M141 主动加热腔体。X1C/P2S 读取腔体温度但仅靠热床辐射加热。P1S/P1P/A1/A1 Mini 无腔体传感器 — 仅保温计时器生效。',
     preheatPerItemDesc: '在本次打印开始前预热热床和腔体。默认使用设置 → 工作流的全局开关。',

@@ -218,6 +218,7 @@ _BOOL_SETTING_KEYS = frozenset(
         "ldap_auto_provision",
         "local_login_enabled",
         "preheat_enabled",
+        "preheat_p1_home_and_park",
         "queue_keep_bed_warm",
         "obico_enabled",
         "octoeverywhere_enabled",

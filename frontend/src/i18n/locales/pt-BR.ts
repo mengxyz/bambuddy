@@ -2503,6 +2503,8 @@ export default {
     preheatSoakHelp: 'Tempo de retenção após atingir o alvo ou expirar a espera máx.',
     preheatP1AuxFanSpeed: 'Ventoinha auxiliar P1 durante o pré-aquecimento (%)',
     preheatP1AuxFanSpeedHelp: 'Somente P1P/P1S. 0 desativa. Funciona durante o aquecimento e o soak para distribuir o calor da mesa e para antes do envio.',
+    preheatP1HomeAndPark: 'Fazer homing e estacionar o cabeçote P1 durante o pré-aquecimento',
+    preheatP1HomeAndParkHelp: 'Somente P1P/P1S. Executa um homing completo e seguro, eleva Z em 10 mm e estaciona em X230 Y15 antes do aquecimento e da circulação do ar. A impressão faz o homing novamente como de costume.',
     preheatHardwareTitle: 'Comportamento por impressora:',
     preheatHardwareDetail: 'H2C/H2D/H2D Pro/H2S/X2D/X1E aquecem ativamente a câmara via M141. X1C/P2S leem a temperatura mas só aquecem a câmara por radiação da mesa. P1S/P1P/A1/A1 Mini não têm sensor de câmara — apenas o temporizador de soak se aplica.',
     preheatPerItemDesc: 'Aquece a mesa e a câmara antes desta impressão começar. Por padrão usa o interruptor global em Configurações → Workflow.',

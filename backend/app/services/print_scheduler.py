@@ -85,6 +85,7 @@ from backend.app.utils.printer_models import (
     is_nozzle_rack_model,
     normalize_printer_model,
     supports_p1_preheat_aux_fan,
+    supports_p1_preheat_parking,
 )
 from backend.app.utils.threemf_tools import (
     default_plate_number,
@@ -171,6 +172,22 @@ _DISPATCH_PROGRESS_MIN_INTERVAL_SECS = 0.2
 # any soak a user can configure (capped at 30 min) plus the plate-clearing gap
 # before the next print.
 _CHAMBER_HISTORY_TTL_SECONDS = 7200
+# Official Bambu P1P/P1S start G-code parks at X230/Y15. Full G28 is
+# deliberate: Bambuddy's home endpoint uses the same safe firmware sequence,
+# while a partial Z home can lift the bed into a toolhead that was not parked.
+# The relative Z+10 move opens clearance before the absolute XY travel.
+_P1_PREHEAT_PARK_X = 230
+_P1_PREHEAT_PARK_Y = 15
+_P1_PREHEAT_PARK_GCODE = "\n".join(
+    [
+        "G28",
+        "G91",
+        "G1 Z10 F1200",
+        "G90",
+        f"G1 X{_P1_PREHEAT_PARK_X} Y{_P1_PREHEAT_PARK_Y} F12000",
+        "M400",
+    ]
+)
 # Fallback for `queue_keep_warm_max_minutes` — how long the bed may be held
 # warm on a printer sitting in FINISH before the heaters are shut off. Users
 # who clear plates promptly will want far less than this; it is deliberately
@@ -7787,6 +7804,17 @@ class PrintScheduler:
                 0,
                 min(100, await self._get_int_setting(db, "preheat_p1_aux_fan_speed", default=0)),
             )
+        p1_parking_supported = supports_p1_preheat_parking(printer.model)
+        p1_home_and_park = False
+        if p1_parking_supported:
+            # Read the raw row so the setting stays independent from the
+            # preheat master toggle in focused tests and in restored legacy
+            # databases where the new key does not exist yet.
+            raw_p1_home_and_park = await self._get_setting(db, "preheat_p1_home_and_park")
+            p1_home_and_park = str(raw_p1_home_and_park).lower() == "true"
+        toolhead_park_state = (
+            "not_started" if p1_home_and_park else "disabled" if p1_parking_supported else "unsupported"
+        )
 
         # Chamber target resolution:
         #   1. Explicit per-item override beats everything (user knows best).
@@ -7918,6 +7946,14 @@ class PrintScheduler:
                         "external": external_binding is not None,
                         "controller_ready": external_controller_ready,
                         "source": chamber_source,
+                    },
+                    toolhead={
+                        "parking_supported": p1_parking_supported,
+                        "parking_enabled": p1_home_and_park,
+                        "parking_state": toolhead_park_state,
+                        "park_position": (
+                            {"x": _P1_PREHEAT_PARK_X, "y": _P1_PREHEAT_PARK_Y} if p1_parking_supported else None
+                        ),
                     },
                     soak={
                         "total_seconds": soak_seconds,
@@ -8106,7 +8142,6 @@ class PrintScheduler:
             max_wait,
             soak_seconds,
         )
-        await publish_preheat("heating", active=True)
 
         # Preheat rollback registry: everything we set below is recorded here so
         # `_dispatch_one`'s finally clause can unwind the whole heating regime
@@ -8118,6 +8153,25 @@ class PrintScheduler:
         # Dispatch heaters. set_bed_temperature / set_chamber_temperature already
         # cache the target locally so the polling reads below see consistent
         # state (firmware MQTT echoes lag by ~1s).
+        if p1_home_and_park:
+            try:
+                if client.send_gcode(_P1_PREHEAT_PARK_GCODE):
+                    toolhead_park_state = "command_sent"
+                    logger.info(
+                        "Queue item %s: P1 preheat home + park sent (X%d Y%d)",
+                        item.id,
+                        _P1_PREHEAT_PARK_X,
+                        _P1_PREHEAT_PARK_Y,
+                    )
+                else:
+                    toolhead_park_state = "command_failed"
+                    logger.warning("Queue item %s: P1 preheat home + park command was refused", item.id)
+            except Exception as exc:
+                toolhead_park_state = "command_failed"
+                logger.warning("Queue item %s: P1 preheat home + park failed: %s", item.id, exc)
+
+        await publish_preheat("heating", active=True)
+
         try:
             client.set_bed_temperature(bed_target)
             pin.add("bed")

@@ -42,6 +42,12 @@ async def test_preheat_topic_is_retained_and_carries_readiness():
             "controller_ready": True,
             "source": "item-override",
         },
+        toolhead={
+            "parking_supported": True,
+            "parking_enabled": True,
+            "parking_state": "command_sent",
+            "park_position": {"x": 230, "y": 15},
+        },
         soak={"total_seconds": 300, "remaining_seconds": None, "ends_at": None},
         max_wait_seconds=900,
     )
@@ -56,6 +62,8 @@ async def test_preheat_topic_is_retained_and_carries_readiness():
     assert payload["bed"]["ready"] is True
     assert payload["chamber"]["controller_ready"] is True
     assert payload["chamber"]["current"] == 59.9
+    assert payload["toolhead"]["parking_state"] == "command_sent"
+    assert payload["toolhead"]["park_position"] == {"x": 230, "y": 15}
     assert payload["timestamp"].endswith("+00:00")
 
 
@@ -78,6 +86,7 @@ async def test_scheduler_publishes_heating_soaking_and_terminal_state():
     )
     archive = SimpleNamespace(file_path=None, bed_temperature=60)
     client = MagicMock()
+    client.send_gcode.return_value = True
     client.set_bed_temperature.return_value = True
     client.set_fan_speed.return_value = True
     state = SimpleNamespace(
@@ -93,6 +102,11 @@ async def test_scheduler_publishes_heating_soaking_and_terminal_state():
     with (
         patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
         patch.object(scheduler, "_get_int_setting", side_effect=int_setting),
+        patch.object(
+            scheduler,
+            "_get_setting",
+            AsyncMock(side_effect=lambda _db, key: "true" if key == "preheat_p1_home_and_park" else None),
+        ),
         patch.object(scheduler, "_preheat_sleep", AsyncMock(return_value=True)),
         patch("backend.app.services.print_scheduler.printer_manager") as printer_manager,
         patch("backend.app.services.print_scheduler.mqtt_relay.on_preheat_state", publish),
@@ -109,6 +123,9 @@ async def test_scheduler_publishes_heating_soaking_and_terminal_state():
     assert heating["bed"] == {"current": 60.0, "target": 60, "ready": True}
     assert heating["chamber"]["sensor_available"] is False
     assert heating["chamber"]["ready"] is True
+    assert heating["toolhead"]["parking_enabled"] is True
+    assert heating["toolhead"]["parking_state"] == "command_sent"
+    assert heating["toolhead"]["park_position"] == {"x": 230, "y": 15}
 
     soaking = publish.await_args_list[3].kwargs
     assert soaking["soak"]["remaining_seconds"] == 300
@@ -151,6 +168,7 @@ async def test_scheduler_publishes_cancelled_terminal_state():
     with (
         patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
         patch.object(scheduler, "_get_int_setting", AsyncMock(side_effect=lambda _db, _key, default: default)),
+        patch.object(scheduler, "_get_setting", AsyncMock(return_value=None)),
         patch.object(scheduler, "_preheat_sleep", AsyncMock(return_value=False)),
         patch("backend.app.services.print_scheduler.printer_manager") as printer_manager,
         patch("backend.app.services.print_scheduler.mqtt_relay.on_preheat_state", publish),
@@ -223,6 +241,7 @@ async def test_scheduler_exports_external_controller_readiness():
     with (
         patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
         patch.object(scheduler, "_get_int_setting", side_effect=int_setting),
+        patch.object(scheduler, "_get_setting", AsyncMock(return_value=None)),
         patch("backend.app.services.print_scheduler.printer_manager") as printer_manager,
         patch("backend.app.services.print_scheduler.mqtt_relay.on_preheat_state", publish),
         patch(

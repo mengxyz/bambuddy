@@ -548,6 +548,13 @@ class AppSettings(BaseModel):
             "0 disables the fan; a non-zero speed is stopped before print upload begins."
         ),
     )
+    preheat_p1_home_and_park: bool = Field(
+        default=False,
+        description=(
+            "Run a full home, open the nozzle-bed gap by 10 mm, and park at X230 Y15 before P1P/P1S "
+            "preheat. Disabled by default; the print's own start G-code still homes normally afterward."
+        ),
+    )
     queue_keep_bed_warm: bool = Field(
         default=False,
         description=(
@@ -870,6 +877,7 @@ class AppSettingsUpdate(BaseModel):
     preheat_max_wait_seconds: int | None = Field(default=None, ge=60, le=3600)
     preheat_soak_seconds: int | None = Field(default=None, ge=0, le=1800)
     preheat_p1_aux_fan_speed: int | None = Field(default=None, ge=0, le=100)
+    preheat_p1_home_and_park: bool | None = None
     queue_keep_bed_warm: bool | None = None
     queue_keep_warm_bed_temp: int | None = Field(default=None, ge=40, le=110)
     queue_keep_warm_max_minutes: int | None = Field(default=None, ge=5, le=480)

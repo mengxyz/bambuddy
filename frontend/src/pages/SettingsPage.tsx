@@ -1361,6 +1361,7 @@ export function SettingsPage() {
       (baseline.preheat_max_wait_seconds ?? 900) !== (localSettings.preheat_max_wait_seconds ?? 900) ||
       (baseline.preheat_soak_seconds ?? 300) !== (localSettings.preheat_soak_seconds ?? 300) ||
       (baseline.preheat_p1_aux_fan_speed ?? 0) !== (localSettings.preheat_p1_aux_fan_speed ?? 0) ||
+      (baseline.preheat_p1_home_and_park ?? false) !== (localSettings.preheat_p1_home_and_park ?? false) ||
       (baseline.queue_keep_bed_warm ?? false) !== (localSettings.queue_keep_bed_warm ?? false) ||
       (baseline.queue_keep_warm_bed_temp ?? 90) !== (localSettings.queue_keep_warm_bed_temp ?? 90) ||
       (baseline.queue_keep_warm_max_minutes ?? 120) !== (localSettings.queue_keep_warm_max_minutes ?? 120) ||
@@ -1491,6 +1492,7 @@ export function SettingsPage() {
         preheat_max_wait_seconds: localSettings.preheat_max_wait_seconds,
         preheat_soak_seconds: localSettings.preheat_soak_seconds,
         preheat_p1_aux_fan_speed: localSettings.preheat_p1_aux_fan_speed,
+        preheat_p1_home_and_park: localSettings.preheat_p1_home_and_park,
         queue_keep_bed_warm: localSettings.queue_keep_bed_warm,
         queue_keep_warm_bed_temp: localSettings.queue_keep_warm_bed_temp,
         queue_keep_warm_max_minutes: localSettings.queue_keep_warm_max_minutes,
@@ -5587,6 +5589,26 @@ export function SettingsPage() {
                 <p className="text-xs text-bambu-gray mt-1">
                   {t('settings.preheatP1AuxFanSpeedHelp', 'P1P/P1S only. 0 disables it. Runs during warm-up and soak to circulate bed heat, then stops before upload.')}
                 </p>
+              </div>
+              <div className="flex items-center justify-between pt-2 border-t border-bambu-dark-tertiary/50">
+                <div className="flex-1 mr-4">
+                  <p className="text-sm text-white">
+                    {t('settings.preheatP1HomeAndPark', 'Home and park P1 toolhead during preheat')}
+                  </p>
+                  <p className="text-xs text-bambu-gray mt-0.5">
+                    {t('settings.preheatP1HomeAndParkHelp', 'P1P/P1S only. Runs a full safe home, lifts Z by 10 mm, then parks at X230 Y15 before heating and fan circulation. The print homes again normally.')}
+                  </p>
+                </div>
+                <label className="relative inline-flex items-center cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={localSettings.preheat_p1_home_and_park ?? false}
+                    onChange={(e) => updateSetting('preheat_p1_home_and_park', e.target.checked)}
+                    disabled={!(localSettings.preheat_enabled ?? false)}
+                    className="sr-only peer"
+                  />
+                  <div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green peer-disabled:opacity-50 peer-disabled:cursor-not-allowed"></div>
+                </label>
               </div>
               {/* Keep bed warm between consecutive queue prints */}
               <div className="flex items-center justify-between pt-2 border-t border-bambu-dark-tertiary/50">

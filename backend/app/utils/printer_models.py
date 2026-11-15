@@ -313,6 +313,7 @@ AUX_FANS_LEFT_FIRST_MODELS = frozenset(["X2D", "N6"])
 # preheat should not begin moving air on other printer families merely because
 # they expose an auxiliary fan badge.
 P1_PREHEAT_AUX_FAN_MODELS = frozenset(["P1P", "P1S", "C11", "C12"])
+P1_PREHEAT_PARK_MODELS = frozenset(["P1P", "P1S", "C11", "C12"])
 
 
 def aux_fan_sides(model: str | None) -> tuple[str, str]:
@@ -330,6 +331,15 @@ def supports_p1_preheat_aux_fan(model: str | None) -> bool:
     resolved = PRINTER_MODEL_ID_MAP.get(model.strip(), normalize_printer_model(model) or model)
     normalized = resolved.strip().upper().replace(" ", "").replace("-", "")
     return normalized in P1_PREHEAT_AUX_FAN_MODELS
+
+
+def supports_p1_preheat_parking(model: str | None) -> bool:
+    """Whether the official P1 X230/Y15 park coordinates apply to this model."""
+    if not model:
+        return False
+    resolved = PRINTER_MODEL_ID_MAP.get(model.strip(), normalize_printer_model(model) or model)
+    normalized = resolved.strip().upper().replace(" ", "").replace("-", "")
+    return normalized in P1_PREHEAT_PARK_MODELS
 
 
 # Ceiling for every chamber-temperature target the UI and API accept (manual

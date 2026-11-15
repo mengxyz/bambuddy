@@ -23,7 +23,9 @@ from backend.app.services.print_scheduler import PrintScheduler
 
 @pytest.fixture
 def scheduler():
-    return PrintScheduler()
+    instance = PrintScheduler()
+    instance._get_setting = AsyncMock(return_value=None)
+    return instance
 
 
 @pytest.fixture
@@ -571,6 +573,96 @@ async def test_p1_aux_fan_circulates_during_warmup_and_soak(scheduler, item, arc
     assert events[-1] == ("fan-2", 0)
     assert any(event[0] == "sleep" for event in events[2:-1])
     assert "aux_fan" not in scheduler._preheat_pin.get(7, set())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["P1S", "P1P", "C12", "C11"])
+async def test_p1_home_and_park_runs_before_heat_and_aux_fan(scheduler, item, archive, model):
+    """The opt-in motion is one ordered command and precedes every preheat actuator."""
+    db = AsyncMock()
+    client = _make_client()
+    events: list[tuple[str, object]] = []
+    client.send_gcode = MagicMock(side_effect=lambda gcode: events.append(("park", gcode)) or True)
+    client.set_bed_temperature.side_effect = lambda target: events.append(("bed", target)) or True
+    client.set_fan_speed.side_effect = lambda fan, speed: events.append((f"fan-{fan}", speed)) or True
+    item.preheat_override = "on"
+    item.preheat_chamber_target_override = 0
+
+    with (
+        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=False)),
+        patch.object(
+            scheduler,
+            "_get_int_setting",
+            _ints(preheat_soak_seconds=0, preheat_p1_aux_fan_speed=40),
+        ),
+        patch.object(
+            scheduler,
+            "_get_setting",
+            AsyncMock(side_effect=lambda _db, key: "true" if key == "preheat_p1_home_and_park" else None),
+        ),
+        patch("backend.app.services.print_scheduler.printer_manager") as pm,
+    ):
+        pm.get_client.return_value = client
+        pm.get_status.return_value = _make_state(60.0, 0.0)
+        assert await scheduler._preheat_and_soak(db, item, _make_printer(model), archive) is True
+
+    park_gcode = client.send_gcode.call_args.args[0]
+    assert park_gcode.splitlines() == [
+        "G28",
+        "G91",
+        "G1 Z10 F1200",
+        "G90",
+        "G1 X230 Y15 F12000",
+        "M400",
+    ]
+    assert events[:3] == [("park", park_gcode), ("bed", 60), ("fan-2", 102)]
+
+
+@pytest.mark.asyncio
+async def test_p1_home_and_park_disabled_sends_no_motion(scheduler, item, archive):
+    db = AsyncMock()
+    client = _make_client()
+    client.send_gcode = MagicMock(return_value=True)
+    item.preheat_override = "on"
+    item.preheat_chamber_target_override = 0
+
+    with (
+        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=False)),
+        patch.object(scheduler, "_get_int_setting", _ints(preheat_soak_seconds=0)),
+        patch.object(scheduler, "_get_setting", AsyncMock(return_value=None)),
+        patch("backend.app.services.print_scheduler.printer_manager") as pm,
+    ):
+        pm.get_client.return_value = client
+        pm.get_status.return_value = _make_state(60.0, 0.0)
+        assert await scheduler._preheat_and_soak(db, item, _make_printer("P1S"), archive) is True
+
+    client.send_gcode.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_p1_home_and_park_refusal_does_not_block_preheat(scheduler, item, archive):
+    db = AsyncMock()
+    client = _make_client()
+    client.send_gcode = MagicMock(return_value=False)
+    item.preheat_override = "on"
+    item.preheat_chamber_target_override = 0
+
+    with (
+        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=False)),
+        patch.object(scheduler, "_get_int_setting", _ints(preheat_soak_seconds=0)),
+        patch.object(
+            scheduler,
+            "_get_setting",
+            AsyncMock(side_effect=lambda _db, key: "true" if key == "preheat_p1_home_and_park" else None),
+        ),
+        patch("backend.app.services.print_scheduler.printer_manager") as pm,
+    ):
+        pm.get_client.return_value = client
+        pm.get_status.return_value = _make_state(60.0, 0.0)
+        assert await scheduler._preheat_and_soak(db, item, _make_printer("P1S"), archive) is True
+
+    client.send_gcode.assert_called_once()
+    client.set_bed_temperature.assert_called_once_with(60)
 
 
 @pytest.mark.asyncio

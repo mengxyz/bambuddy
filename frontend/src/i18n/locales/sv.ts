@@ -2567,6 +2567,8 @@ export default {
     preheatSoakHelp: 'Hålltid efter att måltemperaturen nåtts eller max-väntetiden passerat.',
     preheatP1AuxFanSpeed: 'P1-hjälpfläkt under förvärmning (%)',
     preheatP1AuxFanSpeedHelp: 'Endast P1P/P1S. 0 stänger av den. Kör under uppvärmning och varmhållning för att sprida bäddvärmen och stannar före uppladdning.',
+    preheatP1HomeAndPark: 'Hemkör och parkera P1-skrivhuvudet under förvärmning',
+    preheatP1HomeAndParkHelp: 'Endast P1P/P1S. Kör en fullständig säker hemkörning, höjer Z med 10 mm och parkerar vid X230 Y15 innan värme och luftcirkulation startar. Utskriften hemkör sedan normalt igen.',
     preheatHardwareTitle: 'Handlingssätt per skrivare:',
     preheatHardwareDetail: 'H2C/H2D/H2D Pro/H2S/X2D/X1E värmer kammaren aktivt via M141. X1C/P2S läser kammartemperatur men förlitar sig på byggplattans byggplattsvärme. P1S/P1P/A1/A1 Mini har ingen kammarsensor — endast varmhållningstimern gäller.',
     preheatPerItemDesc: 'Värm byggplattan och kammaren före denna utskrift startar. Standard är den globala inställningen Inställningar → Arbetsflöde.',

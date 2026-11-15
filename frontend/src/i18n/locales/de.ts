@@ -2548,6 +2548,8 @@ export default {
     preheatSoakHelp: 'Haltezeit nach Erreichen des Ziels oder nach Ablauf der Max-Wartezeit.',
     preheatP1AuxFanSpeed: 'P1-Zusatzlüfter beim Vorheizen (%)',
     preheatP1AuxFanSpeedHelp: 'Nur P1P/P1S. 0 deaktiviert ihn. Läuft beim Aufheizen und Soak zur Verteilung der Bettwärme und stoppt vor dem Upload.',
+    preheatP1HomeAndPark: 'P1-Werkzeugkopf beim Vorheizen homen und parken',
+    preheatP1HomeAndParkHelp: 'Nur P1P/P1S. Führt ein vollständiges sicheres Homing aus, hebt Z um 10 mm an und parkt dann bei X230 Y15, bevor Heizung und Lüfter starten. Der Druck führt danach wie gewohnt erneut ein Homing aus.',
     preheatHardwareTitle: 'Verhalten je Drucker:',
     preheatHardwareDetail: 'H2C/H2D/H2D Pro/H2S/X2D/X1E heizen die Kammer aktiv per M141. X1C/P2S lesen die Kammertemperatur, heizen sie aber nur per Bett-Abstrahlung. P1S/P1P/A1/A1 Mini haben keinen Kammersensor — nur der Soak-Timer greift.',
     preheatPerItemDesc: 'Bett und Kammer vor diesem Druck aufheizen. Standardmäßig wird der globale Umschalter aus Einstellungen → Workflow verwendet.',

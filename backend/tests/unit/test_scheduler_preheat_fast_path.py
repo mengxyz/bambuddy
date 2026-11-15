@@ -31,7 +31,9 @@ PRINTER_ID = 7
 
 @pytest.fixture
 def scheduler():
-    return PrintScheduler()
+    instance = PrintScheduler()
+    instance._get_setting = AsyncMock(return_value=None)
+    return instance
 
 
 @pytest.fixture

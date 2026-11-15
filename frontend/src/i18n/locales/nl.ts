@@ -2568,6 +2568,8 @@ export default {
     preheatSoakHelp: 'Wachttijd nadat het doel is bereikt of de maximale wachttijd is verstreken.',
     preheatP1AuxFanSpeed: 'P1-hulpventilator tijdens voorverwarmen (%)',
     preheatP1AuxFanSpeedHelp: 'Alleen P1P/P1S. 0 schakelt hem uit. Draait tijdens opwarmen en stabiliseren om bedwarmte te verdelen en stopt vóór de upload.',
+    preheatP1HomeAndPark: 'P1-printkop homen en parkeren tijdens voorverwarmen',
+    preheatP1HomeAndParkHelp: 'Alleen P1P/P1S. Voert een volledige veilige homing uit, verhoogt Z met 10 mm en parkeert op X230 Y15 voordat verwarming en luchtcirculatie starten. De print voert daarna normaal opnieuw een homing uit.',
     preheatHardwareTitle: 'Gedrag per printer:',
     preheatHardwareDetail: 'H2C/H2D/H2D Pro/H2S/X2D/X1E verwarmen de kamer actief via M141. X1C/P2S lezen de kamertemperatuur maar vertrouwen op stralingswarmte van het bed. P1S/P1P/A1/A1 Mini hebben geen kamersensor — alleen de stabilisatietimer is van toepassing.',
     preheatPerItemDesc: 'Verwarm bed en kamer voordat deze afdruk start. Standaard wordt de globale schakelaar Instellingen → Workflow gebruikt.',
