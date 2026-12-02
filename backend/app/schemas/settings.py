@@ -516,7 +516,10 @@ class AppSettings(BaseModel):
     # `preheat_chamber_target_override` (nullable) bypasses the derivation.
     preheat_enabled: bool = Field(
         default=False,
-        description="Master toggle / default for new queue items. Per-item preheat_override can flip the decision per print.",
+        description=(
+            "Master toggle for inherited queue items, combined with each printer's remembered preheat setting. "
+            "Per-item preheat_override can force the decision per print."
+        ),
     )
     preheat_filament_targets: str = Field(
         default="",

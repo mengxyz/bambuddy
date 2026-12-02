@@ -42,8 +42,8 @@ def archive():
     return SimpleNamespace(file_path=None, bed_temperature=60)
 
 
-def _make_printer(model: str, printer_id: int = 7):
-    return SimpleNamespace(id=printer_id, model=model)
+def _make_printer(model: str, printer_id: int = 7, *, preheat_enabled: bool = True):
+    return SimpleNamespace(id=printer_id, model=model, preheat_enabled=preheat_enabled)
 
 
 def _make_client():
@@ -129,6 +129,29 @@ async def test_global_disabled_inherit_skips(scheduler, item, archive):
 
 
 @pytest.mark.asyncio
+async def test_printer_disabled_inherit_skips(scheduler, item, archive):
+    """The persistent printer gate suppresses inherited preheat only."""
+    db = AsyncMock()
+    client = _make_client()
+
+    with (
+        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
+        patch.object(scheduler, "_get_int_setting", _ints()),
+        patch("backend.app.services.print_scheduler.printer_manager") as pm,
+    ):
+        pm.get_client.return_value = client
+        await scheduler._preheat_and_soak(
+            db,
+            item,
+            _make_printer("P1S", preheat_enabled=False),
+            archive,
+        )
+
+    client.set_bed_temperature.assert_not_called()
+    client.set_chamber_temperature.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_item_override_off_bypasses_global_on(scheduler, item, archive):
     """preheat_enabled=True + item.preheat_override='off' → preheat suppressed."""
     db = AsyncMock()
@@ -164,7 +187,12 @@ async def test_item_override_on_runs_despite_global_off(scheduler, item, archive
     ):
         pm.get_client.return_value = client
         pm.get_status.return_value = _make_state(60.0, 0.0)
-        await scheduler._preheat_and_soak(db, item, _make_printer("H2D"), archive)
+        await scheduler._preheat_and_soak(
+            db,
+            item,
+            _make_printer("H2D", preheat_enabled=False),
+            archive,
+        )
 
     client.set_bed_temperature.assert_called_once_with(60)
     client.set_chamber_temperature.assert_not_called()

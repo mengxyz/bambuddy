@@ -176,7 +176,7 @@ export function PrintOptionsPanel({
               <span className="text-sm text-white">{t('settings.preheatTitle', 'Preheat & Heat Soak')}</span>
             </div>
             <p className="text-xs text-bambu-gray mb-2">
-              {t('settings.preheatPerItemDesc', 'Heat the bed and chamber before this print starts. Defaults to the global Settings → Workflow toggle.')}
+              {t('settings.preheatPerItemDesc', 'Heat the bed and chamber before this print starts. Defaults to the global and printer settings in Settings → Workflow.')}
             </p>
             <div className="flex gap-1.5 mb-2">
               {(['inherit', 'on', 'off'] as PreheatOverride[]).map((opt) => (

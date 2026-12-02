@@ -1154,6 +1154,7 @@ class TestPrinterDataIntegrity:
         assert result["model"] == "P1S"
         assert result["is_active"] is True
         assert result["auto_archive"] is False
+        assert result["preheat_enabled"] is True
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -1162,13 +1163,17 @@ class TestPrinterDataIntegrity:
         printer = await printer_factory(name="Original", is_active=True)
 
         # Update
-        await async_client.patch(f"/api/v1/printers/{printer.id}", json={"name": "Updated", "is_active": False})
+        await async_client.patch(
+            f"/api/v1/printers/{printer.id}",
+            json={"name": "Updated", "is_active": False, "preheat_enabled": False},
+        )
 
         # Verify persistence
         response = await async_client.get(f"/api/v1/printers/{printer.id}")
         result = response.json()
         assert result["name"] == "Updated"
         assert result["is_active"] is False
+        assert result["preheat_enabled"] is False
 
     # ========================================================================
     # Refresh status endpoint

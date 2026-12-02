@@ -452,6 +452,8 @@ export interface Printer {
   supports_chamber_heater: boolean;
   is_active: boolean;
   auto_archive: boolean;
+  // Remembered gate for inherited preheat jobs.
+  preheat_enabled: boolean;
   external_camera_url: string | null;
   external_camera_type: string | null;  // "mjpeg", "rtsp", "snapshot"
   external_camera_enabled: boolean;
@@ -848,6 +850,7 @@ export interface PrinterCreate {
   model?: string;
   location?: string | null;
   auto_archive?: boolean;
+  preheat_enabled?: boolean;
   // Maintenance Mode flag (#1476). Backend already gates MQTT, queue dispatch,
   // scheduler, metrics and the print picker on this; toggling via PATCH
   // /printers/{id} disconnects or reconnects MQTT accordingly.
@@ -1676,11 +1679,12 @@ export interface AppSettings {
   // old strictly-serial behaviour, where every printer waited out every other
   // printer's transfer.
   queue_max_concurrent_uploads: number;
-  // Preheat / heat-soak before queued prints (#1468). Master toggle is the
-  // default for new queue items; per-item PrintQueueItem.preheat_override can
-  // flip the decision per print. Chamber target derives from the loaded AMS
-  // filament types via preheat_filament_targets (JSON map of type → °C, max
-  // across loaded slots); the per-item override field bypasses derivation.
+  // Preheat / heat-soak before queued prints (#1468). Inherited queue items
+  // require this master toggle and the printer's remembered toggle; per-item
+  // PrintQueueItem.preheat_override can force the decision per print. Chamber
+  // target derives from the loaded AMS filament types via
+  // preheat_filament_targets (JSON map of type → °C, max across loaded
+  // slots); the per-item override field bypasses derivation.
   preheat_enabled: boolean;
   preheat_filament_targets: string;
   preheat_max_wait_seconds: number;

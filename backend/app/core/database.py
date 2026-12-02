@@ -5959,6 +5959,15 @@ async def _run_migrations(conn):
     await _safe_execute(conn, f"ALTER TABLE print_log_entries ADD COLUMN wear_cost {float_type}")
     await _safe_execute(conn, f"ALTER TABLE print_archives ADD COLUMN wear_cost {float_type}")
 
+    # Migration: remembered per-printer preheat gate. Existing printers stay
+    # enabled so upgrading does not silently change queue behaviour; users can
+    # then opt individual machines out in the Preheat settings card.
+    await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN preheat_enabled BOOLEAN DEFAULT TRUE NOT NULL")
+    async with conn.begin_nested():
+        await conn.execute(
+            text("UPDATE printers SET preheat_enabled = :on WHERE preheat_enabled IS NULL"), {"on": True}
+        )
+
     # Migration: when each spool was last dried, at what temperature and for
     # how long (#2863). Nullable: no spool has a drying record until one ends.
     datetime_type = "DATETIME" if is_sqlite() else "TIMESTAMP"

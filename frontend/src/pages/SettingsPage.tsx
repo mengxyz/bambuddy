@@ -1251,6 +1251,20 @@ export function SettingsPage() {
     },
   });
 
+  const updatePrinterPreheatMutation = useMutation({
+    mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) =>
+      api.updatePrinter(id, { preheat_enabled: enabled }),
+    onSuccess: (updated) => {
+      queryClient.setQueryData<PrinterInfo[]>(['printers'], (current) =>
+        (current ?? []).map((printer) => (printer.id === updated.id ? updated : printer))
+      );
+      showToast(t('settings.preheatPrinterSaved'), 'success');
+    },
+    onError: (error: Error) => {
+      showToast(t('settings.preheatPrinterSaveFailed', { error: error.message }), 'error');
+    },
+  });
+
   // Debounced auto-save when localSettings change
   useEffect(() => {
     // Skip if initial load or no settings
@@ -5537,6 +5551,52 @@ export function SettingsPage() {
                   <div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green"></div>
                 </label>
               </div>
+              {(printers ?? []).length > 0 && (
+                <div className="pt-2 border-t border-bambu-dark-tertiary/50">
+                  <p className="text-sm text-white">
+                    {t('settings.preheatPrintersTitle')}
+                  </p>
+                  <p className="text-xs text-bambu-gray mt-0.5 mb-2">
+                    {t('settings.preheatPrintersHelp')}
+                  </p>
+                  <div className="space-y-1.5">
+                    {(printers ?? []).map((printer) => {
+                      const savingThisPrinter =
+                        updatePrinterPreheatMutation.isPending &&
+                        updatePrinterPreheatMutation.variables?.id === printer.id;
+                      const disabled =
+                        savingThisPrinter ||
+                        (authEnabled && !hasPermission('printers:update'));
+                      return (
+                        <div
+                          key={printer.id}
+                          className="flex items-center justify-between gap-3 rounded-lg bg-bambu-dark/60 px-3 py-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate text-sm text-white">{printer.name}</p>
+                            <p className="truncate text-xs text-bambu-gray">{printer.model || '—'}</p>
+                          </div>
+                          <label className="relative inline-flex flex-shrink-0 items-center cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={printer.preheat_enabled ?? true}
+                              onChange={(event) =>
+                                updatePrinterPreheatMutation.mutate({
+                                  id: printer.id,
+                                  enabled: event.target.checked,
+                                })
+                              }
+                              disabled={disabled}
+                              className="sr-only peer"
+                            />
+                            <div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green peer-disabled:opacity-50 peer-disabled:cursor-not-allowed"></div>
+                          </label>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 <div>
                   <label className="block text-xs text-bambu-gray mb-1">

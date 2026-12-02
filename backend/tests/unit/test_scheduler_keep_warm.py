@@ -10,11 +10,10 @@ the chamber's heat source here, not a print surface, so an item with no
 bed_temperature metadata still gets a hold — what gates the feature is
 whether the next print needs chamber heat.
 
-Gates the whole block on three settings AND-ed together
-(`queue_keep_bed_warm`, `require_plate_clear`, `preheat_enabled`) so a user
-who turns off the plate-clear or preheat gate stops holding heat without
-having to also toggle keep-warm.  Bounded by `queue_keep_warm_max_minutes`, and
-skips the MQTT publish when the firmware already has the target.
+The independent keep-warm and plate-clear gates always apply. Inherited items
+also require the global and printer preheat gates; an explicit item On bypasses
+those two preheat gates. Bounded by `queue_keep_warm_max_minutes`, and skips the
+MQTT publish when the firmware already has the target.
 """
 
 from types import SimpleNamespace
@@ -42,7 +41,9 @@ NOW = 10_000.0
 
 @pytest.fixture
 def scheduler():
-    return PrintScheduler()
+    instance = PrintScheduler()
+    instance._get_printer = AsyncMock(return_value=SimpleNamespace(id=PRINTER_ID, model="H2D", preheat_enabled=True))
+    return instance
 
 
 def _make_item(
@@ -50,6 +51,7 @@ def _make_item(
     printer_id: int = PRINTER_ID,
     bed_temperature: int | None = BED_TARGET,
     preheat_chamber_target_override: int | None = 60,
+    preheat_override: str = "inherit",
 ):
     """Build a queue-item-shaped namespace with an archive.
 
@@ -62,6 +64,7 @@ def _make_item(
         id=item_id,
         printer_id=printer_id,
         archive=archive,
+        preheat_override=preheat_override,
         preheat_chamber_target_override=preheat_chamber_target_override,
     )
 
@@ -140,7 +143,7 @@ async def _run(
 
 
 # ---------------------------------------------------------------------------
-# Gating: all three settings AND-ed together
+# Gating: workflow, printer, and item precedence
 # ---------------------------------------------------------------------------
 
 
@@ -179,6 +182,62 @@ async def test_keep_warm_skips_when_preheat_disabled(scheduler):
         await _run(scheduler, bool_settings=_bool_settings(preheat_enabled=False))
 
     client.set_bed_temperature.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_keep_warm_skips_when_printer_preheat_disabled(scheduler):
+    client = _make_client()
+    scheduler._get_printer = AsyncMock(return_value=SimpleNamespace(id=PRINTER_ID, model="H2D", preheat_enabled=False))
+    with patch("backend.app.services.print_scheduler.printer_manager") as pm:
+        pm.get_status.return_value = _make_state()
+        pm.get_client.return_value = client
+        await _run(scheduler)
+
+    client.set_bed_temperature.assert_not_called()
+    assert PRINTER_ID not in scheduler._keep_warm
+
+
+@pytest.mark.asyncio
+async def test_keep_warm_explicit_on_overrides_global_and_disabled_printer(scheduler):
+    client = _make_client()
+    scheduler._get_printer = AsyncMock(return_value=SimpleNamespace(id=PRINTER_ID, model="H2D", preheat_enabled=False))
+    with patch("backend.app.services.print_scheduler.printer_manager") as pm:
+        pm.get_status.return_value = _make_state()
+        pm.get_client.return_value = client
+        await _run(
+            scheduler,
+            items=[_make_item(preheat_override="on")],
+            bool_settings=_bool_settings(preheat_enabled=False),
+        )
+
+    client.set_bed_temperature.assert_called_once_with(BED_TARGET)
+
+
+@pytest.mark.asyncio
+async def test_keep_warm_printer_disable_releases_existing_hold(scheduler):
+    scheduler._keep_warm[PRINTER_ID] = _KeepWarmEntry(started=NOW - 300, held_target=BED_TARGET)
+    scheduler._get_printer = AsyncMock(return_value=SimpleNamespace(id=PRINTER_ID, model="H2D", preheat_enabled=False))
+    client = _make_client()
+    with patch("backend.app.services.print_scheduler.printer_manager") as pm:
+        pm.get_status.return_value = _make_state(bed_target=float(BED_TARGET))
+        pm.get_client.return_value = client
+        await _run(scheduler)
+
+    client.set_bed_temperature.assert_called_once_with(0)
+    assert PRINTER_ID not in scheduler._keep_warm
+
+
+@pytest.mark.asyncio
+async def test_keep_warm_item_off_releases_existing_hold(scheduler):
+    scheduler._keep_warm[PRINTER_ID] = _KeepWarmEntry(started=NOW - 300, held_target=BED_TARGET)
+    client = _make_client()
+    with patch("backend.app.services.print_scheduler.printer_manager") as pm:
+        pm.get_status.return_value = _make_state(bed_target=float(BED_TARGET))
+        pm.get_client.return_value = client
+        await _run(scheduler, items=[_make_item(preheat_override="off")])
+
+    client.set_bed_temperature.assert_called_once_with(0)
+    assert PRINTER_ID not in scheduler._keep_warm
 
 
 # ---------------------------------------------------------------------------

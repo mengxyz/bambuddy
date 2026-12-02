@@ -7326,8 +7326,8 @@ class PrintScheduler:
         candidate set), and from ``check_queue``'s no-pending-items early
         return (with an empty candidate set) so orphaned holds still get
         released when the queue empties. Also called with an empty candidate
-        set when any of the three gate settings toggles off, so a printer
-        whose feature was disabled mid-hold gets its bed released.
+        set when a workflow gate or the printer's remembered preheat setting
+        toggles off, so a printer disabled mid-hold gets its bed released.
 
         Printers being dispatched this tick are excluded from the bed-off
         publish: ``_preheat_and_soak`` owns the bed from that tick on, so a
@@ -7386,8 +7386,8 @@ class PrintScheduler:
         MQTT: publish is skipped when firmware already has the target.
 
         The release sweep runs BEFORE the engagement gate so a printer that
-        was owned by keep-warm still gets its bed released when any of the
-        three gate settings is toggled off mid-hold. The
+        was owned by keep-warm still gets its bed released when a workflow or
+        per-printer gate is toggled off mid-hold. The
         ``check_queue`` early-return-when-no-items path also calls
         ``_sweep_keep_warm`` directly to release orphaned holds.
         """
@@ -7398,16 +7398,37 @@ class PrintScheduler:
 
         keep_warm_enabled = await self._get_bool_setting(db, "queue_keep_bed_warm", default=False)
         preheat_on = await self._get_bool_setting(db, "preheat_enabled", default=False)
-        gate_open = keep_warm_enabled and require_plate_clear and preheat_on
+        keep_warm_gate_open = keep_warm_enabled and require_plate_clear
 
-        # Release sweep first — must run even when gate_open is False so a
-        # printer owned by keep-warm when a gate toggles off gets released.
+        # Resolve the item and persistent printer gate before sweeping active
+        # holds. That way switching one printer off releases its bed on this
+        # tick, while an explicit per-item On remains a one-job override.
+        candidate_context: dict[int, tuple[PrintQueueItem, Printer | None]] = {}
+        if keep_warm_gate_open:
+            for pid in warm_candidates:
+                next_item = next((it for it in items if it.printer_id == pid), None)
+                if next_item is None:
+                    continue
+                item_override = (getattr(next_item, "preheat_override", None) or "inherit").lower()
+                if item_override == "off":
+                    continue
+                if item_override != "on" and not preheat_on:
+                    continue
+                printer_obj = await self._get_printer(db, pid)
+                if item_override != "on" and not bool(getattr(printer_obj, "preheat_enabled", True)):
+                    continue
+                candidate_context[pid] = (next_item, printer_obj)
+        eligible_candidates = set(candidate_context)
+
+        # Release sweep first — must run even when an engagement gate is closed
+        # so a printer owned by keep-warm when a global or per-printer gate
+        # toggles off gets released.
         self._sweep_keep_warm(
-            active_candidates=warm_candidates if gate_open else set(),
+            active_candidates=eligible_candidates,
             dispatched=dispatched_printers,
         )
 
-        if not gate_open:
+        if not keep_warm_gate_open:
             return
 
         hold_temp = await self._get_int_setting(db, "queue_keep_warm_bed_temp", default=90)
@@ -7416,7 +7437,7 @@ class PrintScheduler:
         )
         now_mono = time.monotonic()
         filament_profiles: dict[str, dict[str, int | str]] | None = None
-        for pid in warm_candidates:
+        for pid in eligible_candidates:
             entry = self._keep_warm.get(pid)
             # Latched-expired: max-duration timeout already fired for this
             # printer. Skip until the release sweep drops the entry (i.e.
@@ -7439,9 +7460,7 @@ class PrintScheduler:
             client = printer_manager.get_client(pid)
             if client is None:
                 continue
-            next_item = next((it for it in items if it.printer_id == pid), None)
-            if next_item is None:
-                continue
+            next_item, printer_obj = candidate_context[pid]
             # Hold temperature: the configured keep-warm temp, raised to the
             # item's own bed temp when the metadata reports a higher one. A
             # missing bed_temperature (Orca gcode.3mf exports parse without
@@ -7458,7 +7477,6 @@ class PrintScheduler:
             else:
                 if filament_profiles is None:
                     filament_profiles = await self._get_preheat_filament_profiles(db)
-                printer_obj = await self._get_printer(db, pid)
                 mode, target, conflict = (
                     self._derive_chamber_profile(printer_obj, filament_profiles, next_item)
                     if printer_obj is not None
@@ -7754,8 +7772,8 @@ class PrintScheduler:
 
         Resolution order:
           1. `item.preheat_override` — 'off' skips entirely; 'inherit' falls back
-             to the global `preheat_enabled` setting; 'on' forces the stage on
-             even if the global is off.
+             to both the global and remembered per-printer `preheat_enabled`
+             settings; 'on' forces the stage on even if either setting is off.
           2. Chamber target — `item.preheat_chamber_target_override` if non-null;
              else max of `preheat_filament_targets[normalize(t.tray_type)]`
              across the trays `item.ams_mapping` names (every loaded slot when
@@ -7792,9 +7810,10 @@ class PrintScheduler:
             return True
         if override == "inherit":
             enabled = await self._get_bool_setting(db, "preheat_enabled", default=False)
-            if not enabled:
+            if not enabled or not bool(getattr(printer, "preheat_enabled", True)):
                 return True
-        # override == "on" forces the stage on regardless of the global setting.
+        # override == "on" forces the stage on regardless of the global and
+        # remembered per-printer settings.
 
         max_wait = await self._get_int_setting(db, "preheat_max_wait_seconds", default=900)
         soak_seconds = await self._get_int_setting(db, "preheat_soak_seconds", default=300)

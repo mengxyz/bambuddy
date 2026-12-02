@@ -121,8 +121,9 @@ class PrintQueueItemCreate(BaseModel):
     # Ask for a post-print outcome verdict when this job completes (#1898)
     confirm_outcome: bool = False
     # Preheat / heat-soak per-item override (#1468). 'inherit' uses the global
-    # preheat_enabled setting; 'on' / 'off' force the decision. The chamber
-    # target falls through: this override → max(filament-map[loaded tray]) → 0.
+    # and per-printer preheat_enabled settings; 'on' / 'off' force the decision.
+    # The chamber target falls through: this override →
+    # max(filament-map[loaded tray]) → 0.
     preheat_override: Literal["inherit", "on", "off"] = "inherit"
     preheat_chamber_target_override: int | None = Field(default=None, ge=0, le=MAX_CHAMBER_TEMP_C)
     preheat_chamber_mode_override: Literal["heat", "cool", "off"] | None = None

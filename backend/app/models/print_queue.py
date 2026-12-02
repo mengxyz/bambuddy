@@ -128,11 +128,12 @@ class PrintQueueItem(Base):
     # Copied onto the archive as confirm_requested at dispatch, like plate_id.
     confirm_outcome: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
 
-    # Preheat / heat-soak override (#1468). 'inherit' uses the global
-    # preheat_enabled setting; 'on' / 'off' force the per-item decision. The
-    # chamber target falls through: per-item override → max(filament-map[loaded
-    # tray type]) → 0 (skips chamber phase). 'inherit' + global off + override
-    # null = no preheat. Default 'inherit' so existing queue items behave
+    # Preheat / heat-soak override (#1468). 'inherit' uses the global and
+    # per-printer preheat_enabled settings; 'on' / 'off' force the per-item
+    # decision. The chamber target falls through: per-item override →
+    # max(filament-map[loaded tray type]) → 0 (skips chamber phase).
+    # 'inherit' + either gate off = no preheat. Default 'inherit' so existing
+    # queue items behave
     # exactly as before the migration.
     preheat_override: Mapped[str] = mapped_column(String(10), default="inherit", server_default="inherit")
     preheat_chamber_target_override: Mapped[int | None] = mapped_column(Integer, nullable=True)
