@@ -24,6 +24,7 @@ from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.services.printer_manager import get_derived_status_name
 from backend.app.utils.ams_humidity import ams_humidity_percent
 from backend.app.utils.paho_teardown import retire_paho_client
+from backend.app.utils.tray_ids import TrayLayout
 
 logger = logging.getLogger(__name__)
 
@@ -47,21 +48,13 @@ def _relay_float(value: Any) -> float | None:
     return parsed if math.isfinite(parsed) else None
 
 
-def _relay_global_tray_id(ams_id: int, tray_id: int) -> int:
-    """Return Bambuddy's stable global tray id for regular, HT, and external slots."""
-    if ams_id >= 255:
-        return 254 + tray_id
-    if ams_id >= 128:
-        return ams_id
-    return ams_id * 4 + tray_id
-
-
 def _build_ams_relay_status(state: Any, linked_spools: dict[int, dict[str, Any]] | None = None) -> dict:
     """Build a compact, stable AMS snapshot suitable for small MQTT consumers."""
     raw_data = getattr(state, "raw_data", None) or {}
     tray_now = _relay_int(getattr(state, "tray_now", 255), 255)
     linked_spools = linked_spools or {}
     units = []
+    layout = TrayLayout.from_state(state)
 
     raw_units = raw_data.get("ams")
     if isinstance(raw_units, list):
@@ -76,7 +69,7 @@ def _build_ams_relay_status(state: Any, linked_spools: dict[int, dict[str, Any]]
                     if not isinstance(raw_tray, dict):
                         continue
                     tray_id = _relay_int(raw_tray.get("id"))
-                    global_id = _relay_global_tray_id(ams_id, tray_id)
+                    global_id = layout.global_tray_id(ams_id, tray_id)
                     tray_payload = {
                         "id": tray_id,
                         "global_id": global_id,
@@ -152,6 +145,11 @@ def _build_extruder_relay_status(state: Any) -> dict:
     }
 
 
+# Fields the printer status topic takes from the same dict the REST status and the
+# WebSocket send, so a subscriber reads them in the shape it already knows (#3401).
+_STATUS_FIELDS_FROM_STATE = ("door_open", "active_extruder", "tray_now", "vt_tray", "hms_errors")
+
+
 class MQTTRelayService:
     """Publishes BamBuddy events to an external MQTT broker."""
 
@@ -169,7 +167,8 @@ class MQTTRelayService:
         self._broker = ""
         self._port = 1883
         self._last_printer_status: dict[int, float] = {}  # printer_id -> last publish timestamp
-        self._linked_spool_cache: dict[int, tuple[float, dict[int, dict[str, Any]]]] = {}
+        self._linked_spool_cache: dict[int, tuple[float, dict[int, dict[str, Any]], TrayLayout]] = {}
+        self._last_printer_connected: dict[int, bool] = {}  # printer_id -> `connected` in the last publish
         self._smart_plug_service = None  # Lazy import to avoid circular dependency
         self._settings: dict = {}  # Store settings for smart plug service
         self._disconnection_event: threading.Event | None = None
@@ -246,6 +245,11 @@ class MQTTRelayService:
                 client_id=f"bambuddy-{id(self)}",
                 protocol=mqtt.MQTTv311,
             )
+
+            # Last Will: the broker publishes this when the connection drops without a
+            # clean disconnect (crash, killed container), which would otherwise leave the
+            # retained "online" in place for good (#3401). It replaces that retained message.
+            self.client.will_set(f"{self.topic_prefix}/status", json.dumps({"status": "offline"}), qos=1, retain=True)
 
             # Set up callbacks
             self.client.on_connect = self._on_connect
@@ -376,9 +380,11 @@ class MQTTRelayService:
     # Printer Events
     # =========================================================================
 
-    async def _get_linked_spools(self, printer_id: int) -> dict[int, dict[str, Any]]:
+    async def _get_linked_spools(self, printer_id: int, layout: TrayLayout = TrayLayout()) -> dict[int, dict[str, Any]]:
         """Return global tray id -> compact linked-spool values, with a short cache."""
         cached = self._linked_spool_cache.get(printer_id)
+        if cached and cached[2] != layout:
+            cached = None
         now = time.monotonic()
         if cached and now - cached[0] < self.LINKED_SPOOL_CACHE_SECONDS:
             return cached[1]
@@ -397,7 +403,7 @@ class MQTTRelayService:
                     )
                     assignments = list(assignment_result.all())
                     linked = {
-                        _relay_global_tray_id(row.ams_id, row.tray_id): {
+                        layout.tray_from_slot_key(row.ams_id, row.tray_id): {
                             "spool_id": row.spoolman_spool_id,
                             "spool_weight": None,
                             "spool_weight_percent": None,
@@ -429,7 +435,7 @@ class MQTTRelayService:
                                         used = _relay_float(spool.get("used_weight"))
                                         if total is not None and total > 0 and used is not None:
                                             remaining = max(0.0, total - used)
-                                    global_id = _relay_global_tray_id(row.ams_id, row.tray_id)
+                                    global_id = layout.tray_from_slot_key(row.ams_id, row.tray_id)
                                     if remaining is not None:
                                         linked[global_id]["spool_weight"] = round(max(0.0, remaining))
                                     if total is not None and total > 0 and remaining is not None:
@@ -452,7 +458,7 @@ class MQTTRelayService:
                     for row in assignment_result.all():
                         total = float(row.label_weight or 0)
                         remaining = max(0.0, total - float(row.weight_used or 0))
-                        linked[_relay_global_tray_id(row.ams_id, row.tray_id)] = {
+                        linked[layout.tray_from_slot_key(row.ams_id, row.tray_id)] = {
                             "spool_id": row.id,
                             "spool_weight": round(remaining),
                             "spool_weight_percent": round(min(100.0, remaining / total * 100)) if total > 0 else 0,
@@ -461,7 +467,7 @@ class MQTTRelayService:
             logger.debug("Could not enrich MQTT status with linked spools for printer %s: %s", printer_id, exc)
             return cached[1] if cached else {}
 
-        self._linked_spool_cache[printer_id] = (now, linked)
+        self._linked_spool_cache[printer_id] = (now, linked, layout)
         return linked
 
     async def on_printer_status(
@@ -473,18 +479,30 @@ class MQTTRelayService:
         awaiting_plate_clear: bool = False,
         printer_model: str | None = None,
     ):
-        """Publish printer status change (throttled to 1 update/sec per printer)."""
+        """Publish printer status change (throttled to 1 update/sec per printer).
+
+        A change of ``connected`` is never throttled: the update that says a printer
+        dropped is retained, and held back it would leave the previous status
+        standing for as long as the printer stays quiet (#3401).
+        """
         if not self.enabled or not self.connected:
             return
 
         # Throttle status updates to avoid flooding MQTT broker
         now = time.time()
         last_publish = self._last_printer_status.get(printer_id, 0)
-        if now - last_publish < self.STATUS_THROTTLE_SECONDS:
+        last_connected = self._last_printer_connected.get(printer_id)
+        connected_changed = last_connected is not None and last_connected != state.connected
+        if not connected_changed and now - last_publish < self.STATUS_THROTTLE_SECONDS:
             return  # Skip this update, too soon since last publish
         self._last_printer_status[printer_id] = now
+        self._last_printer_connected[printer_id] = state.connected
 
-        linked_spools = await self._get_linked_spools(printer_id)
+        from backend.app.services.printer_manager import printer_state_to_dict
+
+        snapshot = printer_state_to_dict(state, printer_id)
+
+        linked_spools = await self._get_linked_spools(printer_id, TrayLayout.from_state(state))
 
         # Build status payload from PrinterState
         payload = {
@@ -512,10 +530,12 @@ class MQTTRelayService:
             "heatbreak_fan_speed": state.heatbreak_fan_speed,
             "left_aux_fan_speed": state.left_aux_fan_speed,
             "exhaust_fan_present": state.exhaust_fan_present,
+            **{field: snapshot[field] for field in _STATUS_FIELDS_FROM_STATE},
             # Compact snapshots for dashboards and embedded displays. These are
             # deliberately normalized rather than forwarding firmware-specific
             # raw MQTT keys, so P1/X1/H2 families share one consumer contract.
             "ams": _build_ams_relay_status(state, linked_spools),
+            "ams_units": snapshot["ams"],
             "extruder": _build_extruder_relay_status(state),
             # Bambuddy-side gate, not printer telemetry (#2525). Mirrors what the
             # Web UI already receives via printer_state_to_dict, so an external
