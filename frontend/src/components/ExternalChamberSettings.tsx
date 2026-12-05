@@ -254,7 +254,7 @@ export function ExternalChamberSettings() {
     form.ventilation_ready_entity_id !== '';
 
   return (
-    <section className="mt-8" id="card-external-chambers">
+    <section id="card-external-chambers">
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div>
           <h2 className="flex items-center gap-2 text-lg font-semibold text-white">

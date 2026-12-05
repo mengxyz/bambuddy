@@ -12,6 +12,7 @@ export type SettingsSearchTab =
   | 'general'
   | 'plugs'
   | 'sensors'
+  | 'external-chamber'
   | 'notifications'
   | 'queue'
   | 'filament'

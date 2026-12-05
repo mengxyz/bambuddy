@@ -75,7 +75,7 @@ import { ExternalChamberSettings } from '../components/ExternalChamberSettings';
 import { PrinterSearchPicker } from '../components/PrinterSearchPicker';
 import { UsbCameraDevicePicker } from '../components/UsbCameraDevicePicker';
 
-const validTabs = ['general', 'plugs', 'sensors', 'notifications', 'queue', 'filament', 'camera', 'network', 'wled', 'apikeys', 'virtual-printer', 'spoolbuddy', 'failure-detection', 'users', 'backup'] as const;
+const validTabs = ['general', 'plugs', 'sensors', 'external-chamber', 'notifications', 'queue', 'filament', 'camera', 'network', 'wled', 'apikeys', 'virtual-printer', 'spoolbuddy', 'failure-detection', 'users', 'backup'] as const;
 type TabType = typeof validTabs[number];
 interface SettingsTabEntry { tab: TabType; icon: LucideIcon; label: string; extra?: ReactNode }
 
@@ -92,7 +92,7 @@ registerSettingsSearch({ labelKey: 'settings.updates', tab: 'general', keywords:
 registerSettingsSearch({ labelKey: 'settings.dataManagement', tab: 'general', keywords: 'data reset clear logs notifications preferences', anchor: 'card-data' });
 registerSettingsSearch({ labelKey: 'settings.smartPlugs', tab: 'plugs', keywords: 'smart plug energy power automation tapo kasa tplink shelly', anchor: 'card-plugs' });
 registerSettingsSearch({ labelKey: 'haSensors.sectionTitle', tab: 'sensors', keywords: 'home assistant sensor printer temperature humidity alert notify block print', anchor: 'card-ha-sensors' });
-registerSettingsSearch({ labelKey: 'externalChamber.title', tab: 'sensors', keywords: 'home assistant external chamber heater climate ready duration strict', anchor: 'card-external-chambers' });
+registerSettingsSearch({ labelKey: 'externalChamber.title', tab: 'external-chamber', keywords: 'home assistant external chamber heater climate ready duration strict', anchor: 'card-external-chambers' });
 registerSettingsSearch({ labelKey: 'locationHaSensors.sectionTitle', tab: 'sensors', keywords: 'home assistant sensor location storage box temperature humidity battery alert notify', anchor: 'card-location-sensors' });
 registerSettingsSearch({ labelKey: 'settings.providers', tab: 'notifications', keywords: 'telegram discord email notification providers webhook', anchor: 'card-providers' });
 registerSettingsSearch({ labelKey: 'settings.messageTemplates', tab: 'notifications', keywords: 'message templates notification text edit', anchor: 'card-templates' });
@@ -323,11 +323,14 @@ export function SettingsPage() {
   // Camera tokens and the overlay builder used to live under API Keys; links
   // to them (bookmarks, the wiki, /camera-tokens) open the Camera tab instead.
   const canSeeApiKeysTab = hasPermission('api_keys:read') || hasPermission('settings:update');
+  const canSeeExternalChamber = !authLoading && hasPermission('smart_plugs:read');
   const canManageWled = !authLoading && hasPermission('printers:update');
   const isLegacyCameraLink = tabParam === 'apikeys'
     && ['#card-camera-tokens', '#card-stream-overlay'].includes(window.location.hash);
+  const isLegacyExternalChamberLink = tabParam === 'sensors' && window.location.hash === '#card-external-chambers';
   const activeTab: TabType = isLegacyEmailTab ? 'users'
     : isLegacyCameraLink ? 'camera'
+    : isLegacyExternalChamberLink ? 'external-chamber'
     : (tabParam && validTabs.includes(tabParam as TabType) ? tabParam as TabType : 'general');
   // Only Printer access is deep-linked (?tab=users&sub=printer-access), from the printer card menu
   const [usersSubTab, setUsersSubTab] = useState<UsersSubTab>(
@@ -379,8 +382,9 @@ export function SettingsPage() {
   useEffect(() => {
     if (!authLoading && activeTab === 'apikeys' && !canSeeApiKeysTab) handleTabChange('camera');
     if (!authLoading && activeTab === 'wled' && !canManageWled) handleTabChange('general');
+    if (!authLoading && activeTab === 'external-chamber' && !canSeeExternalChamber) handleTabChange('general');
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authLoading, activeTab, canSeeApiKeysTab, canManageWled]);
+  }, [authLoading, activeTab, canSeeApiKeysTab, canManageWled, canSeeExternalChamber]);
 
   // Switch the Workflow tab's sub-tab and reflect it in the URL so deep-links work.
   const handleQueueSubTabChange = (sub: 'dispatch' | 'pipelines') => {
@@ -1663,7 +1667,10 @@ export function SettingsPage() {
 
   // Cross-tab search is powered by the module-level registry in lib/settingsSearch.
   // Resolve i18n labels here so language changes take effect without re-registering.
-  const searchIndex = getSettingsSearchEntries().filter(e => e.tab !== 'wled' || canManageWled).map(e => ({
+  const searchIndex = getSettingsSearchEntries().filter(e =>
+    (e.tab !== 'wled' || canManageWled) &&
+    (e.tab !== 'external-chamber' || canSeeExternalChamber)
+  ).map(e => ({
     ...e,
     label: t(e.labelKey, e.labelFallback ?? e.labelKey),
   }));
@@ -1731,6 +1738,7 @@ export function SettingsPage() {
     { tab: 'filament', icon: Cylinder, label: t('settings.tabs.filament') },
     { tab: 'camera', icon: Video, label: t('settings.tabs.camera') },
     { tab: 'network', icon: Wifi, label: t('settings.tabs.network'), extra: statusDot(!!mqttStatus?.enabled) },
+    ...(canSeeExternalChamber ? [{ tab: 'external-chamber', icon: Flame, label: t('externalChamber.title') }] : []),
     ...(canManageWled ? [{ tab: 'wled', icon: Lightbulb, label: t('settings.tabs.wled') }] : []),
     // API Keys holds API keys, webhooks, the API browser and Connected Apps;
     // a user who may see none of them would land on an empty tab.
@@ -1784,7 +1792,9 @@ export function SettingsPage() {
                 >
                   <p className="text-sm text-white">{entry.label}</p>
                   <p className="text-xs text-bambu-gray">
-                    {t(`settings.tabs.${entry.tab === 'virtual-printer' ? 'virtualPrinter' : entry.tab === 'failure-detection' ? 'failureDetection' : entry.tab}`)}
+                    {entry.tab === 'external-chamber'
+                      ? t('externalChamber.title')
+                      : t(`settings.tabs.${entry.tab === 'virtual-printer' ? 'virtualPrinter' : entry.tab === 'failure-detection' ? 'failureDetection' : entry.tab}`)}
                     {entry.subTab ? ` › ${t(`settings.tabs.${entry.subTab}`, entry.subTab)}` : ''}
                   </p>
                 </button>
@@ -3924,8 +3934,6 @@ export function SettingsPage() {
             )}
           </div>
 
-          <ExternalChamberSettings />
-
           <div id="card-location-sensors" className="mt-8">
             <div className="flex items-start justify-between gap-[20px] mb-4">
               <div>
@@ -4398,6 +4406,7 @@ export function SettingsPage() {
         </div>
       )}
 
+      {activeTab === 'external-chamber' && canSeeExternalChamber && <ExternalChamberSettings />}
       {activeTab === 'wled' && canManageWled && <WLEDSettings />}
 
       {/* API Keys Tab */}

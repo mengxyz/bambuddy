@@ -1684,6 +1684,42 @@ describe('SettingsPage', () => {
       await waitFor(() => expect(screen.getByText('External Cameras')).toBeInTheDocument());
     });
 
+    describe('External Chamber settings', () => {
+      beforeEach(() => {
+        server.use(http.get('/api/v1/ha-chamber-heaters/', () => HttpResponse.json([])));
+      });
+
+      it('opens External Chamber from settings search and keeps it out of Sensors', async () => {
+        window.history.replaceState({}, '', '/settings?tab=sensors');
+        render(<SettingsPage />);
+        await screen.findByRole('button', { name: 'External Chamber Heaters' });
+        expect(document.getElementById('card-external-chambers')).toBeNull();
+
+        await userEvent.type(screen.getByPlaceholderText(/Search settings/), 'external chamber');
+        await userEvent.click(await screen.findByRole('button', {
+          name: 'External Chamber Heaters External Chamber Heaters',
+        }));
+        expect(await screen.findByRole('heading', { name: 'External Chamber Heaters' })).toBeInTheDocument();
+        expect(window.location.search).toBe('?tab=external-chamber');
+      });
+
+      it('honors old Sensors links to the external chamber panel', async () => {
+        signInWith(['settings:read', 'smart_plugs:read']);
+        window.history.replaceState({}, '', '/settings?tab=sensors#card-external-chambers');
+        render(<SettingsPage />);
+        expect(await screen.findByRole('heading', { name: 'External Chamber Heaters' })).toBeInTheDocument();
+      });
+
+      it('hides the tab without smart plug read permission', async () => {
+        signInWith(['settings:read', 'printers:update']);
+        window.history.replaceState({}, '', '/settings?tab=external-chamber');
+        render(<SettingsPage />);
+        await waitFor(() => expect(window.location.search).toBe(''));
+        expect(screen.queryByRole('button', { name: 'External Chamber Heaters' })).toBeNull();
+        expect(document.getElementById('card-external-chambers')).toBeNull();
+      });
+    });
+
     describe('WLED permission', () => {
       const serveWledPrinter = (onPresetRequest: () => void) => server.use(
         http.get('/api/v1/printers/', () => HttpResponse.json([{
