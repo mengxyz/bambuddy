@@ -36,6 +36,7 @@ export function PrintOptionsPanel({
   onChange,
   defaultExpanded = false,
   showDualNozzleOptions = false,
+  canConfigureSpeed = false,
 }: PrintOptionsProps) {
   const { t } = useTranslation();
   const [isExpanded, setIsExpanded] = useState(defaultExpanded);
@@ -163,6 +164,55 @@ export function PrintOptionsPanel({
                 </div>
               </div>
             ),
+          )}
+
+          {canConfigureSpeed && (
+            <div className="space-y-2 border-t border-bambu-dark-tertiary/60 pt-2">
+              <label className="flex items-center gap-2 text-sm text-white">
+                <input
+                  type="checkbox"
+                  checked={options.print_speed_mode != null}
+                  onChange={(event) => onChange({
+                    ...options,
+                    print_speed_mode: event.target.checked ? 2 : null,
+                    print_speed_after_layer: null,
+                  })}
+                />
+                {t('queue.autoSpeed.title')}
+              </label>
+              {options.print_speed_mode != null && (
+                <div className="flex flex-wrap gap-3">
+                  <label className="grid gap-1 text-sm">
+                    {t('printers.speed.title')}
+                    <select
+                      className="rounded bg-bambu-dark px-2 py-1"
+                      value={options.print_speed_mode}
+                      onChange={(event) => onChange({ ...options, print_speed_mode: Number(event.target.value) })}
+                    >
+                      {(['silent', 'standard', 'sport', 'ludicrous'] as const).map((speed, index) => (
+                        <option key={speed} value={index + 1}>{t(`printers.speed.${speed}`)}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="grid gap-1 text-sm">
+                    {t('queue.autoSpeed.afterLayer')}
+                    <input
+                      className="rounded bg-bambu-dark px-2 py-1"
+                      type="number"
+                      min={1}
+                      max={2147483647}
+                      step={1}
+                      placeholder={t('queue.autoSpeed.atStart')}
+                      value={options.print_speed_after_layer ?? ''}
+                      onChange={(event) => onChange({
+                        ...options,
+                        print_speed_after_layer: event.target.value === '' ? null : event.target.valueAsNumber,
+                      })}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
           )}
 
           {/* Preheat / heat-soak per-item override (#1468). Defaults to

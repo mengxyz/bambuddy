@@ -1399,6 +1399,17 @@ export default {
     },
   },
   queue: {
+    autoSpeed: {
+      title: "Автоматическая скорость печати",
+      afterLayer: "После слоя",
+      atStart: "При начале печати",
+      layer: "После слоя {{layer}}",
+      waiting: "Ожидание",
+      verifying: "Проверяется",
+      applied: "Применена",
+      unconfirmed: "Не подтверждена",
+      not_triggered: "Не сработала",
+    },
     title: "Очередь печати",
     subtitle: "Планирование и управление заданиями печати",
     filamentShort: {

@@ -124,6 +124,8 @@ class PrintQueueItemCreate(BaseModel):
     # and per-printer preheat_enabled settings; 'on' / 'off' force the decision.
     # The chamber target falls through: this override →
     # max(filament-map[loaded tray]) → 0.
+    print_speed_mode: int | None = Field(default=None, strict=True, ge=1, le=4)
+    print_speed_after_layer: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
     preheat_override: Literal["inherit", "on", "off"] = "inherit"
     preheat_chamber_target_override: int | None = Field(default=None, ge=0, le=MAX_CHAMBER_TEMP_C)
     preheat_chamber_mode_override: Literal["heat", "cool", "off"] | None = None
@@ -179,6 +181,8 @@ class PrintQueueItemUpdate(IgnoresNullForRequiredColumns):
     use_ams: bool | None = None
     nozzle_offset_cali: TriState | None = None
     confirm_outcome: bool | None = None
+    print_speed_mode: int | None = Field(default=None, strict=True, ge=1, le=4)
+    print_speed_after_layer: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
     preheat_override: Literal["inherit", "on", "off"] | None = None
     preheat_chamber_target_override: int | None = Field(default=None, ge=0, le=MAX_CHAMBER_TEMP_C)
     preheat_chamber_mode_override: Literal["heat", "cool", "off"] | None = None
@@ -251,6 +255,9 @@ class PrintQueueItemResponse(BaseModel):
     use_ams: bool = True
     nozzle_offset_cali: TriState = "auto"
     confirm_outcome: bool = False
+    print_speed_status: Literal["waiting", "verifying", "applied", "unconfirmed", "not_triggered"] | None = None
+    print_speed_mode: int | None = Field(default=None, strict=True, ge=1, le=4)
+    print_speed_after_layer: int | None = Field(default=None, strict=True, ge=1, le=2147483647)
     preheat_override: Literal["inherit", "on", "off"] = "inherit"
     preheat_chamber_target_override: int | None = None
     preheat_chamber_mode_override: Literal["heat", "cool", "off"] | None = None

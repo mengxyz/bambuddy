@@ -1460,6 +1460,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "Automatische afdruksnelheid",
+      afterLayer: "Na laag",
+      atStart: "Bij start van de afdruk",
+      layer: "Na laag {{layer}}",
+      waiting: "Wachtend",
+      verifying: "Wordt gecontroleerd",
+      applied: "Toegepast",
+      unconfirmed: "Onbevestigd",
+      not_triggered: "Niet geactiveerd",
+    },
     title: 'Afdrukwachtrij',
     subtitle: 'Plan en beheer je afdruktaken',
     filamentShort: {

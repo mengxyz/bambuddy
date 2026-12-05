@@ -1104,6 +1104,18 @@ function SortableQueueItem({
             </p>
           )}
 
+          {item.print_speed_mode != null && item.print_speed_status && (
+            <p className="mt-1 text-xs text-bambu-gray">
+              {t(`printers.speed.${(['silent', 'standard', 'sport', 'ludicrous'] as const)[item.print_speed_mode - 1]}`)}
+              {' · '}
+              {item.print_speed_after_layer == null
+                ? t('queue.autoSpeed.atStart')
+                : t('queue.autoSpeed.layer', { layer: item.print_speed_after_layer })}
+              {' · '}
+              {t(`queue.autoSpeed.${item.print_speed_status}`)}
+            </p>
+          )}
+
           {/* Error message */}
           {item.error_message && (
             <p className="text-[10px] sm:text-xs text-red-700 dark:text-red-400 mt-1.5 sm:mt-2 flex items-center gap-1">
@@ -3257,6 +3269,10 @@ export function QueuePage() {
           libraryFileId={requeueItem.library_file_id ?? undefined}
           archiveName={queueItemDisplayName(requeueItem, (n) => t('common.plusNMore', { count: n }))}
           preselectPlateId={requeueItem.plate_id}
+          requeueSpeed={{
+            print_speed_mode: requeueItem.print_speed_mode,
+            print_speed_after_layer: requeueItem.print_speed_after_layer,
+          }}
           onClose={() => setRequeueItem(null)}
         />
       )}

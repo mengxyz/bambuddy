@@ -1462,6 +1462,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "Automatic print speed",
+      afterLayer: "After layer",
+      atStart: "At print start",
+      layer: "After layer {{layer}}",
+      waiting: "Waiting",
+      verifying: "Verifying",
+      applied: "Applied",
+      unconfirmed: "Unconfirmed",
+      not_triggered: "Not triggered",
+    },
     title: 'Print Queue',
     subtitle: 'Schedule and manage your print jobs',
     filamentShort: {

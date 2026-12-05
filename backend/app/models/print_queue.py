@@ -135,6 +135,12 @@ class PrintQueueItem(Base):
     # 'inherit' + either gate off = no preheat. Default 'inherit' so existing
     # queue items behave
     # exactly as before the migration.
+    print_speed_mode: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    print_speed_after_layer: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    print_speed_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    print_speed_last_attempt: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    print_speed_applied: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
     preheat_override: Mapped[str] = mapped_column(String(10), default="inherit", server_default="inherit")
     preheat_chamber_target_override: Mapped[int | None] = mapped_column(Integer, nullable=True)
     preheat_chamber_mode_override: Mapped[str | None] = mapped_column(String(8), nullable=True)

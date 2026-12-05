@@ -1450,6 +1450,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "Vitesse d’impression automatique",
+      afterLayer: "Après la couche",
+      atStart: "Au démarrage de l’impression",
+      layer: "Après la couche {{layer}}",
+      waiting: "En attente",
+      verifying: "Vérification",
+      applied: "Appliquée",
+      unconfirmed: "Non confirmée",
+      not_triggered: "Non déclenchée",
+    },
     filamentShort: {
       rowBadge: 'Filament insuffisant pour la bobine assignee',
       rowTooltip: "Le planificateur a signale cet element. Cliquez sur Lecture pour voir le deficit par emplacement et decider de lancer quand meme l'impression.",

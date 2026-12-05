@@ -1450,6 +1450,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "Velocidade de impressão automática",
+      afterLayer: "Após a camada",
+      atStart: "Ao iniciar a impressão",
+      layer: "Após a camada {{layer}}",
+      waiting: "Aguardando",
+      verifying: "Verificando",
+      applied: "Aplicada",
+      unconfirmed: "Não confirmada",
+      not_triggered: "Não acionada",
+    },
     filamentShort: {
       rowBadge: 'Filamento insuficiente para a bobina atribuida',
       rowTooltip: 'O escalonador sinalizou este item. Clique em Play para ver o deficit por slot e decidir se quer imprimir mesmo assim.',

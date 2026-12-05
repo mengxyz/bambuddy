@@ -1449,6 +1449,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "印刷速度の自動変更",
+      afterLayer: "指定レイヤーの後",
+      atStart: "印刷開始時",
+      layer: "レイヤー {{layer}} の後",
+      waiting: "待機中",
+      verifying: "確認中",
+      applied: "適用済み",
+      unconfirmed: "未確認",
+      not_triggered: "未実行",
+    },
     filamentShort: {
       rowBadge: '割り当てられたスプールのフィラメントが不足しています',
       rowTooltip: 'スケジューラーがこのアイテムをフラグしました。再生ボタンをクリックしてスロットごとの不足量を確認し、それでも印刷するか判断してください。',

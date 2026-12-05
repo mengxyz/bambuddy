@@ -1485,6 +1485,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "Automatyczna prędkość druku",
+      afterLayer: "Po warstwie",
+      atStart: "Po rozpoczęciu druku",
+      layer: "Po warstwie {{layer}}",
+      waiting: "Oczekiwanie",
+      verifying: "Weryfikacja",
+      applied: "Zastosowano",
+      unconfirmed: "Niepotwierdzona",
+      not_triggered: "Nie uruchomiono",
+    },
     title: 'Kolejka druku',
     subtitle: 'Planuj zadania druku i zarządzaj nimi',
     filamentShort: {

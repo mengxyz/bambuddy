@@ -74,6 +74,7 @@ from backend.app.services.print_cost_estimate import estimate_queue_source_cost
 from backend.app.services.queue_announcements import announce_queue_jobs_added
 from backend.app.services.queue_item_printer import PRINTER_RESOLVED_DEFAULTS, drop_printer_resolved
 from backend.app.services.queue_position import lock_queue_positions, max_queue_position
+from backend.app.services.queue_print_speed import queue_speed_status
 from backend.app.utils.printer_models import (
     is_gcode_compatible,
 )
@@ -434,6 +435,13 @@ async def _trusted_item_estimated_cost(
     return max(cost for cost in estimates if cost is not None)
 
 
+def _check_speed_options(actor: User | ApiKeyActor | None, mode: int | None, layer: int | None) -> None:
+    if actor is not None and not actor.has_permission(Permission.PRINTERS_CONTROL.value):
+        raise HTTPException(403, "Printer control permission is required to configure automatic print speed")
+    if mode is None and layer is not None:
+        raise HTTPException(422, "Select a print speed mode before setting a layer")
+
+
 def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
     """Add nested archive/printer/library_file info to response."""
     # Parse ams_mapping from JSON string BEFORE model_validate
@@ -528,6 +536,9 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
         "use_ams": item.use_ams,
         "nozzle_offset_cali": item.nozzle_offset_cali,
         "confirm_outcome": item.confirm_outcome,
+        "print_speed_mode": item.print_speed_mode,
+        "print_speed_after_layer": item.print_speed_after_layer,
+        "print_speed_status": queue_speed_status(item),
         "preheat_override": item.preheat_override,
         "preheat_chamber_target_override": item.preheat_chamber_target_override,
         "preheat_chamber_mode_override": item.preheat_chamber_mode_override,
@@ -1196,6 +1207,9 @@ async def add_to_queue(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """Add an item to the print queue."""
+    if data.print_speed_mode is not None or data.print_speed_after_layer is not None:
+        _check_speed_options(actor, data.print_speed_mode, data.print_speed_after_layer)
+
     # 0 is no file, as on the checks below; stored, it would point at nothing.
     data.archive_id = data.archive_id or None
     data.library_file_id = data.library_file_id or None
@@ -1538,6 +1552,8 @@ async def add_to_queue(
             use_ams=data.use_ams,
             nozzle_offset_cali=data.nozzle_offset_cali,
             confirm_outcome=data.confirm_outcome,
+            print_speed_mode=data.print_speed_mode,
+            print_speed_after_layer=data.print_speed_after_layer,
             preheat_override=data.preheat_override,
             preheat_chamber_target_override=data.preheat_chamber_target_override,
             preheat_chamber_mode_override=data.preheat_chamber_mode_override,
@@ -2446,6 +2462,11 @@ async def update_queue_item(
         raise HTTPException(409, "Item is being dispatched — cancel it first to make changes")
 
     update_data = data.model_dump(exclude_unset=True)
+    if {"print_speed_mode", "print_speed_after_layer"} & update_data.keys():
+        mode = update_data.get("print_speed_mode", item.print_speed_mode)
+        if "print_speed_mode" in update_data and mode is None:
+            update_data.setdefault("print_speed_after_layer", None)
+        _check_speed_options(actor, mode, update_data.get("print_speed_after_layer", item.print_speed_after_layer))
 
     # Clearing "wait for manual start" starts the job, which needs the same
     # right as the start button (#1620)

@@ -103,6 +103,7 @@ export function PrintModal({
   queueItem,
   initialSelectedPrinterIds,
   preselectPlateId,
+  requeueSpeed,
   onClose,
   onSuccess,
   projectId,
@@ -246,12 +247,19 @@ export function PrintModal({
         timelapse: queueItem.timelapse ?? DEFAULT_PRINT_OPTIONS.timelapse,
         nozzle_offset_cali: queueItem.nozzle_offset_cali ?? DEFAULT_PRINT_OPTIONS.nozzle_offset_cali,
         confirm_outcome: queueItem.confirm_outcome ?? DEFAULT_PRINT_OPTIONS.confirm_outcome,
+        ...(hasPermission("printers:control") ? {
+          print_speed_mode: queueItem.print_speed_mode,
+          print_speed_after_layer: queueItem.print_speed_after_layer,
+        } : {}),
         preheat_override: queueItem.preheat_override ?? DEFAULT_PRINT_OPTIONS.preheat_override,
         preheat_chamber_target_override: queueItem.preheat_chamber_target_override ?? DEFAULT_PRINT_OPTIONS.preheat_chamber_target_override,
         preheat_chamber_mode_override: queueItem.preheat_chamber_mode_override ?? DEFAULT_PRINT_OPTIONS.preheat_chamber_mode_override,
       };
     }
-    return resumedSettings?.printOptions ?? DEFAULT_PRINT_OPTIONS;
+    return resumedSettings?.printOptions ?? {
+      ...DEFAULT_PRINT_OPTIONS,
+      ...(hasPermission('printers:control') ? requeueSpeed : {}),
+    };
   });
 
   const [scheduleOptions, setScheduleOptions] = useState<ScheduleOptions>(() => {
@@ -396,7 +404,8 @@ export function PrintModal({
     // A resumed run keeps the options it was submitted with.
     if (!settings || printDefaultsApplied.current || mode === 'edit-queue-item' || resumedSettings) return;
     printDefaultsApplied.current = true;
-    setPrintOptions({
+    setPrintOptions((previous) => ({
+      ...previous,
       bed_levelling: settings.default_bed_levelling ?? DEFAULT_PRINT_OPTIONS.bed_levelling,
       flow_cali: settings.default_flow_cali ?? DEFAULT_PRINT_OPTIONS.flow_cali,
       vibration_cali: settings.default_vibration_cali ?? DEFAULT_PRINT_OPTIONS.vibration_cali,
@@ -407,7 +416,7 @@ export function PrintModal({
       preheat_override: DEFAULT_PRINT_OPTIONS.preheat_override,
       preheat_chamber_target_override: DEFAULT_PRINT_OPTIONS.preheat_chamber_target_override,
       preheat_chamber_mode_override: DEFAULT_PRINT_OPTIONS.preheat_chamber_mode_override,
-    });
+    }));
   }, [settings, mode, resumedSettings]);
 
   // Sync stagger defaults from settings once available
@@ -1940,8 +1949,10 @@ export function PrintModal({
   const waitingForAmsStatus =
     !isSeparateJobs && assignmentMode === 'printer' && selectedPrinters.length === 1 && printerStatusLoading;
 
+  const speedAfterLayer = printOptions.print_speed_after_layer;
   const canSubmit = useMemo(() => {
     if (isPending) return false;
+    if (speedAfterLayer != null && (!Number.isInteger(speedAfterLayer) || speedAfterLayer < 1 || speedAfterLayer > 2147483647)) return false;
 
     // Billing requires a server-authorized cost center. Wait for the query and
     // keep submission disabled when the user has no printable center, rather
@@ -1974,6 +1985,7 @@ export function PrintModal({
 
     return true;
   }, [
+    speedAfterLayer,
     selectedPrinters.length,
     assignmentMode,
     targetModel,
@@ -2478,6 +2490,7 @@ export function PrintModal({
             {/* Print options */}
             {(mode === 'create' || effectivePrinterCount > 0 || (assignmentMode === 'model' && targetModel)) && (
               <PrintOptionsPanel
+                canConfigureSpeed={hasPermission("printers:control")}
                 options={printOptions}
                 onChange={setPrintOptions}
                 defaultExpanded={!!initialSelectedPrinterIds?.length}

@@ -1460,6 +1460,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "Automatisk utskriftshastighet",
+      afterLayer: "Efter lager",
+      atStart: "Vid utskriftsstart",
+      layer: "Efter lager {{layer}}",
+      waiting: "Väntar",
+      verifying: "Verifierar",
+      applied: "Tillämpad",
+      unconfirmed: "Obekräftad",
+      not_triggered: "Inte utlöst",
+    },
     title: 'Utskriftskö',
     subtitle: 'Schemalägg och hantera dina utskriftsjobb',
     filamentShort: {

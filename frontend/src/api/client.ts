@@ -2933,6 +2933,9 @@ export interface DiscoveredTasmotaDevice {
 
 // Print Queue types
 export interface PrintQueueItem {
+  print_speed_mode?: number | null;
+  print_speed_after_layer?: number | null;
+  print_speed_status?: 'waiting' | 'verifying' | 'applied' | 'unconfirmed' | 'not_triggered' | null;
   id: number;
   printer_id: number | null;  // null = unassigned
   target_model: string | null;  // Target printer model for model-based assignment
@@ -3105,6 +3108,8 @@ export interface PrintBatch {
 }
 
 export interface PrintQueueItemCreate {
+  print_speed_mode?: number | null;
+  print_speed_after_layer?: number | null;
   printer_id?: number | null;  // null = unassigned
   target_model?: string | null;  // Target printer model (mutually exclusive with printer_id)
   target_location?: string | null;  // Target location filter (only used with target_model)
@@ -3202,6 +3207,8 @@ export interface PrintBatchDispatchRequest {
 }
 
 export interface PrintQueueItemUpdate {
+  print_speed_mode?: number | null;
+  print_speed_after_layer?: number | null;
   printer_id?: number | null;  // null = unassign
   // A deliberate filament substitution in the mapping (#2799); see PrintModal.
   skip_filament_check?: boolean;

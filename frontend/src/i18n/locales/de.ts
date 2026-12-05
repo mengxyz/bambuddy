@@ -1450,6 +1450,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "Automatische Druckgeschwindigkeit",
+      afterLayer: "Nach Schicht",
+      atStart: "Bei Druckbeginn",
+      layer: "Nach Schicht {{layer}}",
+      waiting: "Wartet",
+      verifying: "Wird geprüft",
+      applied: "Angewendet",
+      unconfirmed: "Unbestätigt",
+      not_triggered: "Nicht ausgelöst",
+    },
     filamentShort: {
       rowBadge: 'Filament fuer die zugewiesene Spule reicht nicht',
       rowTooltip: 'Der Dispatcher hat diese Position markiert. Klicke auf Play, um den Pro-Slot-Fehlbestand zu sehen und zu entscheiden, ob trotzdem gedruckt werden soll.',

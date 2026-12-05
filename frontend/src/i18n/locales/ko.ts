@@ -1402,6 +1402,17 @@ export default {
   },
 
   queue: {
+    autoSpeed: {
+      title: "자동 인쇄 속도",
+      afterLayer: "지정 레이어 이후",
+      atStart: "인쇄 시작 시",
+      layer: "레이어 {{layer}} 이후",
+      waiting: "대기 중",
+      verifying: "확인 중",
+      applied: "적용됨",
+      unconfirmed: "미확인",
+      not_triggered: "실행되지 않음",
+    },
     title: '인쇄 대기열',
     subtitle: '인쇄 작업을 예약하고 관리하세요',
     editQueueItem: '대기열 항목 편집',

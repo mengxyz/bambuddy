@@ -187,6 +187,32 @@ class TestPrintQueueAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
+    async def test_queue_speed_options(self, async_client, printer_factory, archive_factory):
+        printer = await printer_factory()
+        archive = await archive_factory()
+        source = {"printer_id": printer.id, "archive_id": archive.id}
+        for invalid in ({"print_speed_after_layer": 1}, {"print_speed_mode": 5}, {"print_speed_after_layer": 0}):
+            response = await async_client.post("/api/v1/queue/", json={**source, **invalid})
+            assert response.status_code == 422
+
+        response = await async_client.post(
+            "/api/v1/queue/",
+            json={**source, "print_speed_mode": 4, "print_speed_after_layer": 1, "quantity": 2},
+        )
+        assert response.status_code == 200, response.text
+        item = response.json()
+        assert item["print_speed_status"] == "waiting"
+        assert item["print_speed_after_layer"] == 1
+        rows = (await async_client.get("/api/v1/queue/")).json()
+        assert [row["print_speed_mode"] for row in rows] == [4, 4]
+
+        disabled = await async_client.patch(f"/api/v1/queue/{item['id']}", json={"print_speed_mode": None})
+        assert disabled.status_code == 200
+        assert disabled.json()["print_speed_status"] is None
+        assert disabled.json()["print_speed_after_layer"] is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
     async def test_add_to_queue_with_cost_center_id(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):

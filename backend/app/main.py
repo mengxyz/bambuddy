@@ -5732,6 +5732,10 @@ async def on_print_start(printer_id: int, data: dict):
                 ):
                     return
 
+                from backend.app.services.queue_print_speed import queue_print_speed
+
+                queue_print_speed.bind_start(printer_id, archive.billing_run_id, data.get("print_start_observed_at"))
+
                 # Track as active print
                 _bind_active_print(printer_id, archive.id, archive.filename, filename, subtask_name)
                 await _open_run_for(archive.id, printer_id, subtask_id)
@@ -12681,6 +12685,9 @@ async def lifespan(app: FastAPI):
 
     # Start the print scheduler
     spawn_background_task(print_scheduler.run(), name="print-scheduler")
+    from backend.app.services.queue_print_speed import queue_print_speed
+
+    queue_print_speed_task = spawn_background_task(queue_print_speed.run(), name="queue-print-speed")
 
     # Start the smart plug scheduler for time-based on/off
     smart_plug_manager.start_scheduler()
@@ -12787,6 +12794,7 @@ async def lifespan(app: FastAPI):
     yield
 
     # Shutdown
+    queue_print_speed_task.cancel()
     print_scheduler.stop()
     smart_plug_manager.stop_scheduler()
     ha_sensor_manager.stop()

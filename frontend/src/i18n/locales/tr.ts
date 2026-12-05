@@ -1450,6 +1450,17 @@ export default {
   },
 
   queue: {
+    autoSpeed: {
+      title: "Otomatik baskı hızı",
+      afterLayer: "Katmandan sonra",
+      atStart: "Baskı başladığında",
+      layer: "{{layer}}. katmandan sonra",
+      waiting: "Bekliyor",
+      verifying: "Doğrulanıyor",
+      applied: "Uygulandı",
+      unconfirmed: "Doğrulanmadı",
+      not_triggered: "Tetiklenmedi",
+    },
     title: 'Baskı Kuyruğu',
     subtitle: 'Baskı işlerinizi zamanlayın ve yönetin',
     filamentShort: {

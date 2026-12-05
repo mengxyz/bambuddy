@@ -1450,6 +1450,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "Velocità di stampa automatica",
+      afterLayer: "Dopo lo strato",
+      atStart: "All’avvio della stampa",
+      layer: "Dopo lo strato {{layer}}",
+      waiting: "In attesa",
+      verifying: "Verifica in corso",
+      applied: "Applicata",
+      unconfirmed: "Non confermata",
+      not_triggered: "Non attivata",
+    },
     filamentShort: {
       rowBadge: 'Filamento insufficiente per la bobina assegnata',
       rowTooltip: 'Lo scheduler ha segnalato questo elemento. Premi Play per vedere il deficit per slot e decidere se stampare comunque.',

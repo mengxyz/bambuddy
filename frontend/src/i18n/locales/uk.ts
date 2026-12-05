@@ -1459,6 +1459,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "Автоматична швидкість друку",
+      afterLayer: "Після шару",
+      atStart: "На початку друку",
+      layer: "Після шару {{layer}}",
+      waiting: "Очікування",
+      verifying: "Перевірка",
+      applied: "Застосовано",
+      unconfirmed: "Не підтверджено",
+      not_triggered: "Не спрацювало",
+    },
     title: "Черга друку",
     subtitle: "Плануйте завдання друку та керуйте ними",
     filamentShort: {

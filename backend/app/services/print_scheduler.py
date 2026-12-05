@@ -10564,6 +10564,9 @@ class PrintScheduler:
                 started_at=now_utc,
                 billing_run_id=billing_run_id,
                 color_substitutions=color_substitutions,
+                print_speed_attempts=0,
+                print_speed_last_attempt=None,
+                print_speed_applied=False,
             )
         )
         await db.commit()

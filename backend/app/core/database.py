@@ -3204,6 +3204,13 @@ async def _run_migrations(conn):
                 {"k": _skey},
             )
 
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN print_speed_mode INTEGER")
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN print_speed_after_layer INTEGER")
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN print_speed_attempts INTEGER DEFAULT 0 NOT NULL")
+    speed_timestamp_type = "DATETIME" if is_sqlite() else "TIMESTAMP"
+    await _safe_execute(conn, f"ALTER TABLE print_queue ADD COLUMN print_speed_last_attempt {speed_timestamp_type}")
+    await _safe_execute(conn, "ALTER TABLE print_queue ADD COLUMN print_speed_applied BOOLEAN DEFAULT FALSE NOT NULL")
+
     # Migration: Per-item preheat / heat-soak override (#1468). preheat_override
     # is one of {inherit, on, off} — 'inherit' falls back to the global
     # preheat_enabled setting; 'on' / 'off' force the decision. The chamber

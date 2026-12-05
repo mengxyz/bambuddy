@@ -1450,6 +1450,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "自动打印速度",
+      afterLayer: "指定层之后",
+      atStart: "打印开始时",
+      layer: "第 {{layer}} 层之后",
+      waiting: "等待中",
+      verifying: "确认中",
+      applied: "已应用",
+      unconfirmed: "未确认",
+      not_triggered: "未触发",
+    },
     filamentShort: {
       rowBadge: '所分配料盘的耀丝不足',
       rowTooltip: '调度程序已标记该项。点击播放查看各插槽的赤字并决定是否仍要打印。',

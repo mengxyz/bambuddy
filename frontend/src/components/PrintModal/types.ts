@@ -38,6 +38,7 @@ export interface PrintModalProps {
    * A plate the file no longer has falls back to the first plate.
    */
   preselectPlateId?: number | null;
+  requeueSpeed?: Pick<PrintQueueItem, "print_speed_mode" | "print_speed_after_layer">;
   /** Handler for closing the modal */
   onClose: () => void;
   /** Handler for successful operation */
@@ -104,6 +105,8 @@ export interface PrintOptions {
   // Settings → Workflow toggle; 'on' / 'off' force the per-print decision.
   // chamber_target_override is non-null to bypass the per-filament-type
   // derivation with an explicit °C target.
+  print_speed_mode?: number | null;
+  print_speed_after_layer?: number | null;
   preheat_override: PreheatOverride;
   preheat_chamber_target_override: number | null;
   preheat_chamber_mode_override: 'heat' | 'cool' | 'off' | null;
@@ -336,6 +339,7 @@ export interface FilamentMappingProps {
  * Props for the PrintOptions component.
  */
 export interface PrintOptionsProps {
+  canConfigureSpeed?: boolean;
   options: PrintOptions;
   onChange: (options: PrintOptions) => void;
   defaultExpanded?: boolean;

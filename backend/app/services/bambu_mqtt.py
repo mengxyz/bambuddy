@@ -1289,6 +1289,9 @@ class PrinterState:
     airduct_mode: int = 0
     # Print speed level (1=silent, 2=standard, 3=sport, 4=ludicrous)
     speed_level: int = 2
+    speed_report: tuple[float, int] | None = None
+    print_status_report_at: float = 0.0
+    print_start_observed_at: float = 0.0
     # Chamber light on/off
     chamber_light: bool = False
     # Active extruder for dual nozzle (0=right, 1=left) - from device.extruder.info[X].hnow
@@ -2220,6 +2223,9 @@ class BambuMQTTClient:
                     self._request_topic_supported = False
                     BambuMQTTClient._request_topic_cache[self.serial_number] = False
             # Request full status update (includes nozzle info in push_status response)
+            self.state.speed_report = None
+            self.state.print_status_report_at = 0.0
+            self.state.print_start_observed_at = 0.0
             self._request_push_all()
             # Request firmware version info
             self._request_version()
@@ -5954,13 +5960,10 @@ class BambuMQTTClient:
                 self.state.wired_network = self.state.wifi_signal == -90
 
         # Parse print speed level (1=silent, 2=standard, 3=sport, 4=ludicrous)
-        if "spd_lvl" in data:
-            new_speed = data["spd_lvl"]
-            if new_speed != self.state.speed_level:
-                logger.debug(
-                    "[%s] speed_level changed: %s -> %s", self.serial_number, self.state.speed_level, new_speed
-                )
-            self.state.speed_level = new_speed
+        raw_speed = data.get("spd_lvl")
+        if str(raw_speed) in ("1", "2", "3", "4"):
+            self.state.speed_level = int(raw_speed)
+            self.state.speed_report = (time.time(), int(raw_speed))
 
         # Parse skipped objects from printer status (s_obj field)
         # This allows us to restore skipped objects state after reconnection
@@ -6247,6 +6250,7 @@ class BambuMQTTClient:
             self._completion_triggered = False
 
         if is_new_print or is_file_change:
+            self.state.print_start_observed_at = time.time()
             # Clear any old HMS errors when a new print starts
             self.state.hms_errors = []
             # The last print's pauses; this one's come from its 3MF (#2984).
@@ -6320,6 +6324,7 @@ class BambuMQTTClient:
             self.on_print_start(
                 {
                     "filename": current_file,
+                    "print_start_observed_at": self.state.print_start_observed_at,
                     "subtask_name": self.state.subtask_name,
                     "remaining_time": self.state.remaining_time * 60
                     if self.state.remaining_time > 0
@@ -6461,6 +6466,7 @@ class BambuMQTTClient:
         if current_file:
             self._previous_gcode_file = current_file
 
+        self.state.print_status_report_at = time.time()
         if self.on_state_change:
             self.on_state_change(self.state)
 

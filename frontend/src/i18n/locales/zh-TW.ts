@@ -1450,6 +1450,17 @@ export default {
 
   // Queue page
   queue: {
+    autoSpeed: {
+      title: "自動列印速度",
+      afterLayer: "指定層之後",
+      atStart: "列印開始時",
+      layer: "第 {{layer}} 層之後",
+      waiting: "等待中",
+      verifying: "確認中",
+      applied: "已套用",
+      unconfirmed: "未確認",
+      not_triggered: "未觸發",
+    },
     filamentShort: {
       rowBadge: '所分配料盤的線材不足',
       rowTooltip: '調度程式已標記此項目。點擊播放查看各槽位的不足量，並決定是否仍要列印。',
