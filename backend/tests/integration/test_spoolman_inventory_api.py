@@ -3164,3 +3164,35 @@ class TestSpoolmanLastDried:
         assert response.status_code == 200
         fields = mock_spoolman_client.merge_spool_extra.call_args.args[1]
         assert fields["bambu_last_dried_at"] == json.dumps("")
+
+
+async def test_saving_spoolman_kprofile_refreshes_loaded_slot(
+    async_client, db_session, printer_factory, mock_spoolman_client
+):
+    from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
+    from backend.app.services.bambu_mqtt import PrinterState
+
+    printer = await printer_factory(model="P1S")
+    db_session.add(SpoolmanSlotAssignment(printer_id=printer.id, ams_id=0, tray_id=0, spoolman_spool_id=42))
+    await db_session.commit()
+    manager = MagicMock()
+    manager.get_model.return_value = "P1S"
+    manager.get_status.return_value = PrinterState(
+        connected=True,
+        state="IDLE",
+        raw_data={"ams": [{"id": 0, "tray": [{"id": 0, "exists": True, "tray_type": "PLA"}]}]},
+    )
+    with (
+        patch("backend.app.api.routes.spoolman_inventory._get_client", return_value=mock_spoolman_client),
+        patch("backend.app.api.routes.spoolman_inventory.printer_manager", manager),
+        patch("backend.app.services.printer_manager.printer_manager", manager),
+    ):
+        response = await async_client.put(
+            "/api/v1/spoolman/inventory/spools/42/k-profiles",
+            json=[{"printer_id": printer.id, "k_value": 0.023, "cali_idx": 7}],
+        )
+
+    assert response.status_code == 200, response.text
+    mqtt = manager.get_client.return_value
+    assert mqtt.extrusion_cali_sel.call_args.kwargs["cali_idx"] == 7
+    assert mqtt.extrusion_cali_sel.call_args.kwargs["tray_id"] == 0

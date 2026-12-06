@@ -2039,6 +2039,18 @@ async def assign_spoolman_slot(
 
     mapped = _map_spoolman_spool(spool)
 
+    await _configure_assigned_spoolman_slot(db, body, mapped, current_user)
+    return mapped
+
+
+async def _configure_assigned_spoolman_slot(
+    db: AsyncSession,
+    body: SpoolSlotAssignmentRequest,
+    mapped: dict,
+    current_user: User | None,
+    *,
+    require_idle_assignment: bool = False,
+) -> None:
     # Fetch K-profiles before the MQTT try block so we can use async DB access.
     kp_rows_result = await db.execute(
         select(SpoolmanKProfile).where(
@@ -2237,6 +2249,20 @@ async def assign_spoolman_slot(
                     "printer" if printer_kp else "stored",
                 )
 
+            if require_idle_assignment:
+                from backend.app.api.routes.inventory import printer_free_for_profile_refresh
+
+                linked = await db.scalar(
+                    select(SpoolmanSlotAssignment.spoolman_spool_id).where(
+                        SpoolmanSlotAssignment.spoolman_spool_id == body.spoolman_spool_id,
+                        SpoolmanSlotAssignment.printer_id == body.printer_id,
+                        SpoolmanSlotAssignment.ams_id == body.ams_id,
+                        SpoolmanSlotAssignment.tray_id == body.tray_id,
+                    )
+                )
+                if linked is None or not await printer_free_for_profile_refresh(db, body.printer_id):
+                    return
+
             mqtt_client.ams_set_filament_setting(
                 ams_id=body.ams_id,
                 tray_id=body.tray_id,
@@ -2249,6 +2275,7 @@ async def assign_spoolman_slot(
                 setting_id=effective_setting_id,
             )
 
+            cali_filament_id = effective_tray_info_idx
             if matching_kp and matching_kp.cali_idx is not None:
                 # Use printer-reported filament_id when available, otherwise
                 # fall back to the realigned tray_info_idx so both commands
@@ -2312,6 +2339,15 @@ async def assign_spoolman_slot(
                     tray_info_idx=effective_tray_info_idx,
                     tray_color=tray_color,
                     cali_idx=matching_kp.cali_idx if matching_kp and matching_kp.cali_idx is not None else -1,
+                    **(
+                        {
+                            "kprofile_filament_id": cali_filament_id,
+                            "nozzle_diameter": nozzle_diameter,
+                            "retry_only_when_idle": True,
+                        }
+                        if require_idle_assignment
+                        else {}
+                    ),
                 )
                 # Fresh telemetry for the check to compare against.
                 mqtt_client.request_status_update()
@@ -2331,8 +2367,6 @@ async def assign_spoolman_slot(
             body.ams_id,
             body.tray_id,
         )
-
-    return mapped
 
 
 @router.delete("/slot-assignments/{spoolman_spool_id}")
@@ -2790,7 +2824,7 @@ async def save_spoolman_k_profiles(
     spool_id: int = Path(..., gt=0),
     profiles: list[SpoolKProfileBase] = Body(...),
     db: AsyncSession = Depends(get_db, scope="function"),
-    _: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
+    current_user: User | None = RequirePermissionIfAuthEnabled(Permission.INVENTORY_UPDATE),
     printer_scope: PrinterScope = RequestPrinterScope,
 ) -> list[dict]:
     """Replace all K-value calibration profiles for a Spoolman spool.
@@ -2798,15 +2832,29 @@ async def save_spoolman_k_profiles(
     As the internal route: a caller limited to some printers (#1727) replaces
     only theirs, and the other printers' profiles stay.
     """
+    from backend.app.api.routes.inventory import (
+        changed_profile_nozzles,
+        printer_free_for_profile_refresh,
+        profile_refresh_tray,
+    )
+
     client = await _get_client(db)
     async with _translate_spoolman_errors():
-        await client.get_spool(spool_id)
+        spool = await client.get_spool(spool_id)
 
     saved: list[SpoolmanKProfile] = []
     try:
         stmt = delete(SpoolmanKProfile).where(SpoolmanKProfile.spoolman_spool_id == spool_id)
+        old_query = select(SpoolmanKProfile).where(SpoolmanKProfile.spoolman_spool_id == spool_id)
         if (in_scope := printer_scope.where_strict(SpoolmanKProfile.printer_id)) is not None:
             stmt = stmt.where(in_scope)
+            old_query = old_query.where(in_scope)
+        old_profiles = [
+            SpoolKProfileBase.model_validate(row, from_attributes=True) for row in await db.scalars(old_query)
+        ]
+        affected = changed_profile_nozzles(
+            old_profiles, [profile for profile in profiles if printer_scope.allows(profile.printer_id)]
+        )
         await db.execute(stmt)
         for profile in profiles:
             if not printer_scope.allows(profile.printer_id):
@@ -2832,6 +2880,33 @@ async def save_spoolman_k_profiles(
         await db.rollback()
         logger.error("K-profile save for spool %d failed: %s", spool_id, exc)
         raise HTTPException(500, "Failed to save K-profiles") from exc
+
+    if affected:
+        try:
+            assignments = await db.scalars(
+                select(SpoolmanSlotAssignment).where(
+                    SpoolmanSlotAssignment.spoolman_spool_id == spool_id,
+                    SpoolmanSlotAssignment.printer_id.in_({printer_id for printer_id, _ in affected}),
+                )
+            )
+            for assignment in assignments:
+                printer_id, ams_id, tray_id = assignment.printer_id, assignment.ams_id, assignment.tray_id
+                if profile_refresh_tray(printer_id, ams_id, tray_id, affected) is None:
+                    continue
+                if not await printer_free_for_profile_refresh(db, printer_id):
+                    continue
+                await _configure_assigned_spoolman_slot(
+                    db,
+                    SpoolSlotAssignmentRequest(
+                        spoolman_spool_id=spool_id, printer_id=printer_id, ams_id=ams_id, tray_id=tray_id
+                    ),
+                    _map_spoolman_spool(spool),
+                    current_user,
+                    require_idle_assignment=True,
+                )
+        except Exception:
+            await db.rollback()
+            logger.exception("Could not refresh loaded K-profiles for Spoolman spool %d", spool_id)
 
     for obj in saved:
         await db.refresh(obj)

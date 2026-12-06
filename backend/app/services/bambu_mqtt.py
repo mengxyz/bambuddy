@@ -102,6 +102,7 @@ class _PendingAssignment(TypedDict):
     kprofile_filament_id: str
     nozzle_diameter: str
     kprofile_retry_sent: bool
+    retry_only_when_idle: bool
     deadline: float
     last_seen_idx: str | None
 
@@ -4590,6 +4591,7 @@ class BambuMQTTClient:
         cali_idx: int | None,
         kprofile_filament_id: str | None = None,
         nozzle_diameter: str = "0.4",
+        retry_only_when_idle: bool = False,
     ) -> None:
         """Record an assignment we just pushed so subsequent AMS telemetry can
         confirm the tray actually accepted it (#2582).
@@ -4614,6 +4616,7 @@ class BambuMQTTClient:
             "kprofile_filament_id": (kprofile_filament_id or "").strip(),
             "nozzle_diameter": nozzle_diameter,
             "kprofile_retry_sent": False,
+            "retry_only_when_idle": retry_only_when_idle,
             "deadline": time.monotonic() + self.ASSIGNMENT_VERIFY_TIMEOUT,
             "last_seen_idx": None,
         }
@@ -4684,7 +4687,11 @@ class BambuMQTTClient:
                             "kprofile_applied": True,
                         },
                     )
-                elif not want["kprofile_retry_sent"] and want["kprofile_filament_id"]:
+                elif (
+                    not want["kprofile_retry_sent"]
+                    and want["kprofile_filament_id"]
+                    and (not want["retry_only_when_idle"] or self.state.state in ("IDLE", "FINISH", "FAILED"))
+                ):
                     # The firmware processes ams_filament_setting and
                     # extrusion_cali_sel independently. P1-series printers can
                     # finish the slower filament-setting command last, which

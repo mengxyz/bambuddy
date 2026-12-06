@@ -102,7 +102,7 @@ def _selection_lost(tray: dict) -> bool:
         return False
 
 
-def _loaded_trays(state) -> list[tuple[int, int, int, dict]]:
+def loaded_trays(state) -> list[tuple[int, int, int, dict]]:
     """``(ams_id, tray_id, global_tray_id, tray)`` for every loaded slot.
 
     External spools use the assignment addressing (ams 255, tray 0/1) and the
@@ -193,7 +193,7 @@ def needs_check(printer_id: int, state) -> bool:
         return False
     now = time.monotonic()
     found = False
-    for ams_id, tray_id, _global_id, tray in _loaded_trays(state):
+    for ams_id, tray_id, _global_id, tray in loaded_trays(state):
         key = (printer_id, ams_id, tray_id)
         if _settle(key, tray) and _due(printer_id, key, now):
             found = True
@@ -224,7 +224,7 @@ async def reapply_lost_kprofiles(
     dual_nozzle = is_dual_nozzle_model(model) or (len(nozzles) > 1 and bool(getattr(nozzles[1], "nozzle_diameter", "")))
     now = time.monotonic()
     candidates = []
-    for ams_id, tray_id, global_id, tray in _loaded_trays(state):
+    for ams_id, tray_id, global_id, tray in loaded_trays(state):
         key = (printer_id, ams_id, tray_id)
         if not _settle(key, tray):
             continue

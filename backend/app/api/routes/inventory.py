@@ -7,7 +7,7 @@ import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import case, delete, func, select, text
+from sqlalchemy import case, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -167,6 +167,7 @@ async def apply_spool_to_slot_via_mqtt(
     current_tray_info_idx: str = "",
     current_tray_type: str = "",
     current_tray_sub_brands: str = "",
+    require_idle_assignment: bool = False,
 ) -> bool:
     """Publish ams_filament_setting + extrusion_cali_sel for a spool on a slot.
 
@@ -343,6 +344,18 @@ async def apply_spool_to_slot_via_mqtt(
             "printer" if printer_kp else "stored",
         )
 
+    if require_idle_assignment:
+        linked = await db.scalar(
+            select(SpoolAssignment.id).where(
+                SpoolAssignment.spool_id == spool.id,
+                SpoolAssignment.printer_id == printer_id,
+                SpoolAssignment.ams_id == ams_id,
+                SpoolAssignment.tray_id == tray_id,
+            )
+        )
+        if linked is None or not await printer_free_for_profile_refresh(db, printer_id):
+            return False
+
     client.ams_set_filament_setting(
         ams_id=ams_id,
         tray_id=tray_id,
@@ -407,6 +420,7 @@ async def apply_spool_to_slot_via_mqtt(
         cali_idx=verify_cali_idx,
         kprofile_filament_id=cali_filament_id,
         nozzle_diameter=nozzle_diameter,
+        retry_only_when_idle=require_idle_assignment,
     )
 
     # Persist slot preset mapping for UI display (preset_name on hover card).
@@ -2161,6 +2175,112 @@ async def list_k_profiles(
     return list(result.scalars().all())
 
 
+def changed_profile_nozzles(
+    previous: list[SpoolKProfileBase], incoming: list[SpoolKProfileBase]
+) -> set[tuple[int, str]]:
+    before = {profile.model_dump_json() for profile in previous}
+    after = {profile.model_dump_json() for profile in incoming}
+    changed = before ^ after
+    return {
+        (profile.printer_id, profile.nozzle_diameter)
+        for profile in [*previous, *incoming]
+        if profile.model_dump_json() in changed
+    }
+
+
+def profile_refresh_tray(printer_id: int, ams_id: int, tray_id: int, affected: set[tuple[int, str]]) -> dict | None:
+    from backend.app.services.kprofile_drift import loaded_trays
+    from backend.app.services.printer_manager import printer_manager
+
+    state = printer_manager.get_status(printer_id)
+    if not state or not state.connected:
+        return None
+    nozzle = resolve_slot_nozzle(state, ams_id, tray_id, printer_manager.get_model(printer_id))
+    if (printer_id, nozzle.diameter) not in affected:
+        return None
+    for unit, slot, _, tray in loaded_trays(state):
+        if (unit, slot) == (ams_id, tray_id):
+            present = spool_present(tray)
+            if present is True or (
+                present is None
+                and tray.get("state") not in (9, 10)
+                and (tray.get("tray_type") or tray.get("state") == 11)
+            ):
+                return tray
+            break
+    return None
+
+
+async def printer_free_for_profile_refresh(db: AsyncSession, printer_id: int) -> bool:
+    from backend.app.models.print_queue import PrintQueueItem
+    from backend.app.services.firmware_update import upload_in_progress
+    from backend.app.services.kprofile_drift import IDLE_STATES
+    from backend.app.services.printer_manager import printer_manager
+    from backend.app.services.usage_tracker import printer_is_charging
+
+    busy = await db.scalar(
+        select(PrintQueueItem.id)
+        .where(
+            PrintQueueItem.printer_id == printer_id,
+            or_(PrintQueueItem.status == "printing", PrintQueueItem.dispatching_at.is_not(None)),
+        )
+        .limit(1)
+    )
+    state = printer_manager.get_status(printer_id)
+    return (
+        busy is None
+        and state is not None
+        and state.connected
+        and state.state in IDLE_STATES
+        and not upload_in_progress(printer_id)
+        and not printer_is_charging(printer_id)
+    )
+
+
+async def _refresh_assigned_spool_profiles(db: AsyncSession, spool_id: int, affected: set[tuple[int, str]]) -> None:
+    from backend.app.services.printer_manager import printer_manager
+
+    if not affected:
+        return
+    spool = await db.scalar(
+        select(Spool).options(*spool_response_loads()).where(Spool.id == spool_id, Spool.archived_at.is_(None))
+    )
+    if spool is None:
+        return
+    assignments = (
+        await db.scalars(
+            select(SpoolAssignment).where(
+                SpoolAssignment.spool_id == spool_id,
+                SpoolAssignment.printer_id.in_({printer_id for printer_id, _ in affected}),
+            )
+        )
+    ).all()
+    for assignment in assignments:
+        printer_id, ams_id, tray_id = assignment.printer_id, assignment.ams_id, assignment.tray_id
+        tray = profile_refresh_tray(printer_id, ams_id, tray_id, affected)
+        if tray is None:
+            continue
+        if not await printer_free_for_profile_refresh(db, printer_id):
+            continue
+        preset_user = await load_preset_lookup_user(db, assignment.assigned_by_user_id)
+        if await apply_spool_to_slot_via_mqtt(
+            db=db,
+            current_user=preset_user,
+            spool=spool,
+            printer_id=printer_id,
+            ams_id=ams_id,
+            tray_id=tray_id,
+            current_tray_info_idx=tray.get("tray_info_idx") or "",
+            current_tray_type=tray.get("tray_type") or "",
+            current_tray_sub_brands=tray.get("tray_sub_brands") or "",
+            require_idle_assignment=True,
+        ):
+            client = printer_manager.get_client(printer_id)
+            if client:
+                client.request_status_update()
+    await db.commit()
+
+
 @router.put("/spools/{spool_id}/k-profiles", response_model=list[SpoolKProfileResponse])
 async def replace_k_profiles(
     spool_id: int,
@@ -2180,22 +2300,27 @@ async def replace_k_profiles(
     if not result.scalar_one_or_none():
         raise HTTPException(404, "Spool not found")
 
-    # Delete existing
     existing = await db.execute(select(SpoolKProfile).where(SpoolKProfile.spool_id == spool_id))
-    for old in existing.scalars().all():
-        if printer_scope.allows(old.printer_id):
-            await db.delete(old)
+    old_profiles = [row for row in existing.scalars() if printer_scope.allows(row.printer_id)]
+    scoped_profiles = [profile for profile in profiles if printer_scope.allows(profile.printer_id)]
+    affected = changed_profile_nozzles(
+        [SpoolKProfileBase.model_validate(row, from_attributes=True) for row in old_profiles], scoped_profiles
+    )
+    for old in old_profiles:
+        await db.delete(old)
 
-    # Create new
     new_profiles = []
-    for p in profiles:
-        if not printer_scope.allows(p.printer_id):
-            continue
-        kp = SpoolKProfile(spool_id=spool_id, **p.model_dump())
+    for profile in scoped_profiles:
+        kp = SpoolKProfile(spool_id=spool_id, **profile.model_dump())
         db.add(kp)
         new_profiles.append(kp)
 
     await db.commit()
+    try:
+        await _refresh_assigned_spool_profiles(db, spool_id, affected)
+    except Exception:
+        await db.rollback()
+        logger.exception("Could not refresh loaded K-profiles for spool %d", spool_id)
     for kp in new_profiles:
         await db.refresh(kp)
     return new_profiles

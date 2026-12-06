@@ -2705,3 +2705,45 @@ class TestAutoUnlinkZeroColourIsBlank:
         await TestAutoUnlinkOccupiedSlot._run(printer.id, ams_data, _make_printing_status(ams_data, state="RUNNING"))
 
         assert not await self._exists(db_session, assignment_id)
+
+
+@pytest.mark.parametrize(
+    ("printer_state", "present", "ams_id", "should_update"),
+    [("IDLE", True, 0, True), ("IDLE", None, 255, True), ("RUNNING", True, 0, False), ("IDLE", False, 0, False)],
+)
+async def test_save_kprofile_refreshes_only_loaded_slots_on_free_printers(
+    async_client, db_session, printer_factory, spool_factory, printer_state, present, ams_id, should_update
+):
+    from backend.app.models.spool_assignment import SpoolAssignment
+    from backend.app.services.bambu_mqtt import PrinterState
+
+    printer = await printer_factory(model="P1S")
+    spool = await spool_factory(slicer_filament="GFL99")
+    db_session.add(SpoolAssignment(spool_id=spool.id, printer_id=printer.id, ams_id=ams_id, tray_id=0))
+    await db_session.commit()
+    tray = {"tray_type": "PLA", "tray_info_idx": "GFL99"}
+    raw = (
+        {"vt_tray": [{"id": 254, **tray}]}
+        if ams_id == 255
+        else {"ams": [{"id": 0, "tray": [{"id": 0, "exists": present, **tray}]}]}
+    )
+    state = PrinterState(connected=True, state=printer_state, raw_data=raw)
+    with patch("backend.app.services.printer_manager.printer_manager") as manager:
+        manager.get_status.return_value = state
+        manager.get_model.return_value = "P1S"
+        mqtt = manager.get_client.return_value
+        path = f"/api/v1/inventory/spools/{spool.id}/k-profiles"
+        profiles = [{"printer_id": printer.id, "k_value": 0.023, "cali_idx": 7}]
+        response = await async_client.put(path, json=profiles)
+        assert response.status_code == 200, response.text
+        assert response.json()[0]["cali_idx"] == 7
+        if should_update:
+            assert mqtt.extrusion_cali_sel.call_args.kwargs["cali_idx"] == 7
+            assert mqtt.extrusion_cali_sel.call_args.kwargs["ams_id"] == ams_id
+            mqtt.request_status_update.assert_called_once()
+        else:
+            mqtt.extrusion_cali_sel.assert_not_called()
+
+        mqtt.reset_mock()
+        assert (await async_client.put(path, json=profiles)).status_code == 200
+        mqtt.extrusion_cali_sel.assert_not_called()
