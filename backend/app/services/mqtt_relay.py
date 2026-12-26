@@ -498,6 +498,9 @@ class MQTTRelayService:
         self._last_printer_status[printer_id] = now
         self._last_printer_connected[printer_id] = state.connected
 
+        if printer_model == "A1":
+            self._publish_filament_state(printer_serial, state)
+
         from backend.app.services.printer_manager import printer_state_to_dict
 
         snapshot = printer_state_to_dict(state, printer_id)
@@ -551,6 +554,33 @@ class MQTTRelayService:
             payload,
             retain=True,
         )
+
+    def _publish_filament_state(self, printer_serial: str, state: Any) -> None:
+        payload = {"op": "idle"}
+        if not state.connected:
+            payload = {"op": "offline"}
+        elif state.stg_cur in (22, 24):
+            loading = state.stg_cur == 24
+            payload = {"op": "load" if loading else "unload"}
+            codes = {error.full_code for error in state.hms_errors or []}
+            if loading and "07FF8007" in codes:
+                payload.update(step=5, action="check_extrusion", code="07FF8007")
+            elif loading and "07FFC006" in codes:
+                payload.update(step=5, action="push_filament", code="07FFC006")
+            elif not loading and "07FFC003" in codes:
+                payload.update(step=4, action="pull_filament", code="07FFC003")
+            elif loading and state.ams_status == 263:
+                payload.update(step=6)
+            elif loading and state.ams_status in (261, 262):
+                payload.update(step=5)
+            else:
+                current = state.temperatures.get("nozzle", 0)
+                target = state.temperatures.get("nozzle_target", 0)
+                # In the A1 capture, 259 and 260 followed the heating phase.
+                if target > 0 and current < target and state.ams_status not in (259, 260):
+                    payload.update(step=1, temp=round(current), target=round(target))
+
+        self._publish(f"{self.topic_prefix}/printers/{printer_serial}/filament", payload, retain=True)
 
     async def on_preheat_state(
         self,

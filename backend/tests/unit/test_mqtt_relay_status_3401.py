@@ -98,6 +98,59 @@ class TestStatusPayload:
         assert payload["awaiting_plate_clear"] is False
 
 
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (
+            _state(stg_cur=22, temperatures={"nozzle": 209, "nozzle_target": 250}),
+            {"op": "unload", "step": 1, "temp": 209, "target": 250},
+        ),
+        (_state(stg_cur=22, ams_status=259, temperatures={"nozzle": 248, "nozzle_target": 250}), {"op": "unload"}),
+        (
+            _state(
+                stg_cur=22,
+                hms_errors=[HMSError(code="0xc003", attr=134201347, module=7, severity=3, full_code="07FFC003")],
+                temperatures={"nozzle": 249, "nozzle_target": 250},
+            ),
+            {"op": "unload", "step": 4, "action": "pull_filament", "code": "07FFC003"},
+        ),
+        (_state(stg_cur=0), {"op": "idle"}),
+        (PrinterState(connected=False, stg_cur=22), {"op": "offline"}),
+    ],
+)
+async def test_a1_filament_state_is_retained(relay, state, expected):
+    await relay.on_printer_status(1, state, "A1", "SERIAL1", printer_model="A1")
+
+    relay._publish.assert_any_call("bambuddy/printers/SERIAL1/filament", expected, retain=True)
+
+
+async def test_a1_load_reports_prompt_again_after_retry_then_purges(relay):
+    relay.STATUS_THROTTLE_SECONDS = 0
+    push = HMSError(code="0xc006", attr=0x07FFC006, module=7, severity=3, full_code="07FFC006")
+    check = HMSError(code="0x8007", attr=0x07FF8007, module=7, severity=2, full_code="07FF8007")
+    for state in (
+        _state(stg_cur=24, ams_status=258, temperatures={"nozzle": 170, "nozzle_target": 250}),
+        _state(stg_cur=24, ams_status=258, hms_errors=[push]),
+        _state(stg_cur=24, ams_status=262, hms_errors=[check]),
+        _state(stg_cur=24, ams_status=262),
+        _state(stg_cur=24, ams_status=262, hms_errors=[check]),
+        _state(stg_cur=24, ams_status=263),
+        _state(stg_cur=0),
+    ):
+        await relay.on_printer_status(1, state, "A1", "SERIAL1", printer_model="A1")
+
+    topic = "bambuddy/printers/SERIAL1/filament"
+    assert [call.args[1] for call in relay._publish.call_args_list if call.args[0] == topic] == [
+        {"op": "load", "step": 1, "temp": 170, "target": 250},
+        {"op": "load", "step": 5, "action": "push_filament", "code": "07FFC006"},
+        {"op": "load", "step": 5, "action": "check_extrusion", "code": "07FF8007"},
+        {"op": "load", "step": 5},
+        {"op": "load", "step": 5, "action": "check_extrusion", "code": "07FF8007"},
+        {"op": "load", "step": 6},
+        {"op": "idle"},
+    ]
+
+
 class TestThrottle:
     async def test_a_second_update_within_a_second_is_dropped(self, relay):
         await _send(relay, _state())
