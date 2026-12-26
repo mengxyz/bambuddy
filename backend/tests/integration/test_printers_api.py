@@ -1055,6 +1055,40 @@ class TestPrintersAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
+    async def test_png_cover_preserves_alpha_on_request(self, async_client: AsyncClient, printer_factory):
+        import io
+        from unittest.mock import patch
+
+        from PIL import Image
+
+        from backend.app.api.routes.printers import _cover_cache, clear_cover_cache
+        from backend.app.services.bambu_mqtt import PrinterState
+
+        printer = await printer_factory()
+        source = io.BytesIO()
+        Image.new("RGBA", (156, 78), (220, 30, 30, 128)).save(source, "PNG")
+        state = PrinterState(connected=True, state="RUNNING", subtask_name="TransparentCover")
+        _cover_cache.setdefault(printer.id, {})[(state.subtask_name, "default")] = source.getvalue()
+        url = f"/api/v1/printers/{printer.id}/cover?width=156&height=156&format=png"
+
+        try:
+            with patch("backend.app.api.routes.printers.printer_manager") as manager:
+                manager.get_status.return_value = state
+                opaque = await async_client.get(url)
+                transparent = await async_client.get(f"{url}&transparent=true")
+        finally:
+            clear_cover_cache(printer.id)
+
+        assert opaque.status_code == transparent.status_code == 200
+        with Image.open(io.BytesIO(opaque.content)) as rendered:
+            assert rendered.getpixel((0, 0)) == (24, 24, 24)
+        with Image.open(io.BytesIO(transparent.content)) as rendered:
+            assert rendered.size == (156, 156)
+            assert rendered.getpixel((0, 0))[3] == 0
+            assert rendered.getpixel((78, 78)) == (220, 30, 30, 128)
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
     async def test_cover_resize_parameters_are_bounded(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/printers/1/cover?width=8&format=bmp&quality=100")
 

@@ -1225,7 +1225,7 @@ _cover_cache: dict[int, dict[tuple[str, str], bytes]] = {}
 # avoid paying for the same Pillow resize on every status refresh.
 _cover_transform_cache: dict[
     int,
-    dict[tuple[str, str, int | None, int | None, str, int], bytes],
+    dict[tuple[str, str, int | None, int | None, str, int, bool], bytes],
 ] = {}
 
 # Negative cache (#1420): when a cover lookup exhausts every FTP path with 550
@@ -1257,10 +1257,11 @@ def _transform_cover_image(
     height: int | None,
     image_format: Literal["png", "jpeg"],
     quality: int,
+    transparent: bool,
 ) -> bytes:
     """Translate the shared transform service's decode error into an API error."""
     try:
-        return transform_thumbnail(image_data, width, height, image_format, quality)
+        return transform_thumbnail(image_data, width, height, image_format, quality, transparent=transparent)
     except ThumbnailTransformError as exc:
         raise HTTPException(422, "Cover image could not be decoded for resizing") from exc
 
@@ -1274,12 +1275,13 @@ async def _cover_response(
     height: int | None,
     image_format: Literal["png", "jpeg"],
     quality: int,
+    transparent: bool,
 ) -> Response:
     """Return the original cover or a cached display-sized derivative."""
     if width is None and height is None and image_format == "png":
         return Response(content=image_data, media_type="image/png")
 
-    transform_key = (*cache_key, width, height, image_format, quality)
+    transform_key = (*cache_key, width, height, image_format, quality, transparent)
     transformed = _cover_transform_cache.get(printer_id, {}).get(transform_key)
     if transformed is None:
         transformed = await asyncio.to_thread(
@@ -1289,6 +1291,7 @@ async def _cover_response(
             height,
             image_format,
             quality,
+            transparent,
         )
         _cover_transform_cache.setdefault(printer_id, {})[transform_key] = transformed
 
@@ -1330,6 +1333,7 @@ async def get_printer_cover(
     height: Annotated[int | None, Query(ge=16, le=1024)] = None,
     image_format: Annotated[Literal["png", "jpeg"], Query(alias="format")] = "png",
     quality: Annotated[int, Query(ge=1, le=95)] = 80,
+    transparent: bool = False,
 ):
     """Get the cover image for the current print job.
 
@@ -1348,7 +1352,11 @@ async def get_printer_cover(
         image_format: Output format (``png`` or ``jpeg``). Defaults to the
                       original PNG behavior.
         quality: JPEG quality (1-95, default 80). Ignored for PNG.
+        transparent: Preserve source alpha and use transparent padding for PNG.
     """
+    if transparent and image_format != "png":
+        raise HTTPException(422, "Transparent covers require PNG format")
+
     # Fetch the printer in a short-lived session and release the pooled DB
     # connection BEFORE the FTP download below. Previously this route took its
     # row via Depends(get_db, scope="function"), whose session stays open for the whole request —
@@ -1406,6 +1414,7 @@ async def get_printer_cover(
             height=height,
             image_format=image_format,
             quality=quality,
+            transparent=transparent,
         )
 
     # Negative-cache short-circuit (#1420): if a prior lookup for this same
@@ -1435,6 +1444,7 @@ async def get_printer_cover(
                 height=height,
                 image_format=image_format,
                 quality=quality,
+                transparent=transparent,
             )
         if printer_id in _cover_404_cache and cache_key in _cover_404_cache[printer_id]:
             raise HTTPException(404, f"No cover available for '{subtask_name}' (cached)")
@@ -1462,6 +1472,7 @@ async def get_printer_cover(
             height=height,
             image_format=image_format,
             quality=quality,
+            transparent=transparent,
         )
     finally:
         if not fut.done():

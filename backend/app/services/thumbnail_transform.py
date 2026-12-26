@@ -17,12 +17,14 @@ def transform_thumbnail(
     height: int | None,
     image_format: str,
     quality: int,
+    *,
+    transparent: bool = False,
 ) -> bytes:
     """Resize without stretching and encode as PNG or JPEG.
 
     Two dimensions produce an exact-size, dark-letterboxed image. One
-    dimension preserves the source aspect ratio. The dark background also
-    makes transparent slicer previews deterministic on embedded displays.
+    dimension preserves the source aspect ratio. Set transparent for PNG to
+    preserve source alpha and leave the letterbox transparent.
     """
     try:
         with Image.open(io.BytesIO(image_data)) as source:
@@ -51,10 +53,14 @@ def transform_thumbnail(
     resized = rgba.copy()
     resized.thumbnail((target_width, target_height), Image.Resampling.LANCZOS)
 
-    canvas = Image.new("RGB", (target_width, target_height), (24, 24, 24))
     left = (target_width - resized.width) // 2
     top = (target_height - resized.height) // 2
-    canvas.paste(resized.convert("RGB"), (left, top), resized.getchannel("A"))
+    if transparent and image_format == "png":
+        canvas = Image.new("RGBA", (target_width, target_height))
+        canvas.paste(resized, (left, top))
+    else:
+        canvas = Image.new("RGB", (target_width, target_height), (24, 24, 24))
+        canvas.paste(resized.convert("RGB"), (left, top), resized.getchannel("A"))
 
     output = io.BytesIO()
     if image_format == "jpeg":
