@@ -1055,6 +1055,27 @@ class TestPrintersAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
+    @pytest.mark.parametrize(("model", "artwork"), [("A12", "a1mini"), ("C12", "p1s"), ("unknown", "default")])
+    async def test_device_image_serves_model_artwork(self, async_client: AsyncClient, printer_factory, model, artwork):
+        from backend.app.core.config import settings
+        from backend.app.services.device_image import _render_device_image
+
+        printer = await printer_factory(model=model)
+        response = await async_client.get(f"/api/v1/printers/{printer.id}/device-image")
+
+        assert response.status_code == 200
+        assert response.headers["x-image-format"] == "RGB565A8"
+        assert response.headers["x-image-width"] == response.headers["x-image-height"] == "165"
+        pixels = 165 * 165
+        assert len(response.content) == pixels * 3
+        alpha = response.content[pixels * 2 :]
+        assert min(alpha) == 0
+        assert max(alpha) == 255
+        path = settings.static_dir / "img" / "printers" / f"{artwork}.png"
+        assert response.content == _render_device_image(path, path.stat().st_mtime_ns)
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
     async def test_png_cover_preserves_alpha_on_request(self, async_client: AsyncClient, printer_factory):
         import io
         from unittest.mock import patch

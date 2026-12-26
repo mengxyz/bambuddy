@@ -73,6 +73,7 @@ from backend.app.services.bambu_ftp import (
     get_storage_info_async,
     list_files_result_async,
 )
+from backend.app.services.device_image import DEVICE_IMAGE_SIZE, get_device_image
 from backend.app.services.hms_actions import HMSAction
 from backend.app.services.pause_eta import next_pause
 from backend.app.services.print_storage import ftp_probe_paths, print_file_reachable_over_ftp
@@ -499,6 +500,34 @@ async def get_printer(
         raise HTTPException(404, "Printer not found")
     include_secret = await _caller_can_view_printer_secrets(user, db)
     return _serialize_printer(printer, include_secret=include_secret)
+
+
+@router.get("/{printer_id}/device-image", response_class=Response)
+async def get_printer_device_image(
+    printer_id: int,
+    _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_READ),
+):
+    """Return the printer's 165 × 165 RGB565A8 artwork for embedded clients."""
+    async with database.async_session() as db:
+        printer = await db.get(Printer, printer_id)
+    if printer is None:
+        raise HTTPException(404, "Printer not found")
+
+    model = printer_manager.get_model(printer_id) or printer.model
+    try:
+        data = await asyncio.to_thread(get_device_image, settings.static_dir / "img" / "printers", model)
+    except (OSError, ValueError, Image.DecompressionBombError) as exc:
+        raise HTTPException(404, "Printer artwork unavailable") from exc
+
+    return Response(
+        data,
+        media_type="application/octet-stream",
+        headers={
+            "X-Image-Format": "RGB565A8",
+            "X-Image-Width": str(DEVICE_IMAGE_SIZE),
+            "X-Image-Height": str(DEVICE_IMAGE_SIZE),
+        },
+    )
 
 
 @router.patch("/{printer_id}", response_model=PrinterResponse)
