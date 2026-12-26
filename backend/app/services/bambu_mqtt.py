@@ -8507,8 +8507,8 @@ class BambuMQTTClient:
         # Build the ams_change_filament command. Encoding differs by target type:
         #   - AMS slots (0..15, A2L 24..27, AMS-HT 128..135): see
         #     change_filament_wire_ids; curr/tar_temp = -1.
-        #   - External spool (tray_id=254): legacy capture from a single-extruder
-        #     printer used slot_id=254, curr/tar_temp=-1; preserved here.
+        #   - External spool (tray_id=254): a successful A1 Studio capture
+        #     uses unit 255, slot 0, target 255, and the spool's midpoint temp.
         #   - Ext-R on dual-nozzle H2D (tray_id=255): captured shape from
         #     BambuStudio uses slot_id=0 (extruder index, 0=right), and
         #     curr_temp/tar_temp = the actual right-nozzle temp.  See #891.
@@ -8523,10 +8523,13 @@ class BambuMQTTClient:
             curr_temp = right_temp
             tar_temp = right_temp
         elif tray_id == 254:
-            ams_id = 255
-            slot_id = 254
             curr_temp = -1
-            tar_temp = -1
+            if (self.model or "").strip().upper() == "A1":
+                ams_id, slot_id, wire_target = 255, 0, 255
+                tar_temp = self._tray_mid_temp(self._find_verify_tray(ams_id, slot_id))
+            else:
+                ams_id, slot_id = 255, 254
+                tar_temp = -1
         else:
             # A regular AMS, the A2L AMS-Lite (physical unit 16) or an AMS-HT
             # (128-135), as BambuStudio addresses each.

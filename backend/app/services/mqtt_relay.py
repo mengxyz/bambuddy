@@ -149,6 +149,16 @@ def _build_extruder_relay_status(state: Any) -> dict:
 # WebSocket send, so a subscriber reads them in the shape it already knows (#3401).
 _STATUS_FIELDS_FROM_STATE = ("door_open", "active_extruder", "tray_now", "vt_tray", "hms_errors")
 
+# A1 filament-change main status (1), plus the sub-status used by Studio.
+_A1_FILAMENT_PHASES = {
+    0x0102: "heat",
+    0x0103: "cut",
+    0x0104: "retract",
+    0x0105: "feed",
+    0x0106: "check",
+    0x0107: "purge",
+}
+
 
 class MQTTRelayService:
     """Publishes BamBuddy events to an external MQTT broker."""
@@ -562,12 +572,15 @@ class MQTTRelayService:
         elif state.stg_cur in (22, 24):
             loading = state.stg_cur == 24
             payload = {"op": "load" if loading else "unload"}
+            phase = _A1_FILAMENT_PHASES.get(state.ams_status)
+            if phase:
+                payload["phase"] = phase
             codes = {error.full_code for error in state.hms_errors or []}
             if loading and "07FF8007" in codes:
                 payload.update(step=5, action="check_extrusion", code="07FF8007")
             elif loading and "07FFC006" in codes:
                 payload.update(step=5, action="push_filament", code="07FFC006")
-            elif not loading and "07FFC003" in codes:
+            elif "07FFC003" in codes:
                 payload.update(step=4, action="pull_filament", code="07FFC003")
             elif loading and state.ams_status == 263:
                 payload.update(step=6)

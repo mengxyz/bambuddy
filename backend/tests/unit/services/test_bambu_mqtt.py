@@ -6303,6 +6303,19 @@ class TestAmsLoadFilamentEncoding:
         assert cmd["curr_temp"] == -1
         assert cmd["tar_temp"] == -1
 
+    def test_a1_external_load_matches_studio_capture(self, mqtt_client):
+        mqtt_client.model = "A1"
+        mqtt_client.state.raw_data = {
+            "vt_tray": [{"id": "254", "nozzle_temp_min": "220", "nozzle_temp_max": "260"}],
+        }
+
+        assert mqtt_client.ams_load_filament(254) is True
+
+        cmd = self._published(mqtt_client)["print"]
+        assert (cmd["ams_id"], cmd["slot_id"], cmd["target"]) == (255, 0, 255)
+        assert (cmd["curr_temp"], cmd["tar_temp"]) == (-1, 240)
+        assert mqtt_client.state.pending_tray_target == 254
+
     def test_external_right_uses_extruder_index_and_actual_temp(self, mqtt_client):
         """tray_id=255 → captured BambuStudio shape on dual-nozzle H2D:
         ams_id=255, slot_id=0 (right extruder), target=255, curr/tar = right
