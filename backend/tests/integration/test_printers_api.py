@@ -1097,6 +1097,53 @@ class TestPrintersAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
+    @pytest.mark.parametrize("has_active_preview", [True, False])
+    async def test_skip_object_preview_pairs_active_plate_images(
+        self, async_client: AsyncClient, printer_factory, tmp_path, has_active_preview
+    ):
+        import io
+        import struct
+        import zipfile
+        from unittest.mock import patch
+
+        from PIL import Image
+
+        from backend.app.services.bambu_ftp import cache_3mf_download
+        from backend.app.services.bambu_mqtt import PrinterState
+
+        preview = Image.new("RGB", (32, 32), (255, 0, 0))
+        mask = Image.new("RGBA", (32, 32), (1, 2, 3, 0))
+        mask.paste((1, 2, 3, 255), (16, 0, 32, 32))
+        preview_png = io.BytesIO()
+        mask_png = io.BytesIO()
+        preview.save(preview_png, "PNG")
+        mask.save(mask_png, "PNG")
+        printer = await printer_factory()
+        subtask_name = f"CompactMask-{has_active_preview}"
+        path = tmp_path / f"{subtask_name}.3mf"
+        with zipfile.ZipFile(path, "w") as archive:
+            archive.writestr("Metadata/plate_3.gcode", "; active plate\n")
+            archive.writestr("Metadata/top_1.png", preview_png.getvalue())
+            if has_active_preview:
+                archive.writestr("Metadata/top_3.png", preview_png.getvalue())
+            archive.writestr("Metadata/pick_3.png", mask_png.getvalue())
+        cache_3mf_download(printer.id, path.name, path)
+
+        state = PrinterState(connected=True, state="RUNNING", subtask_name=subtask_name, gcode_file=path.name)
+        with patch("backend.app.api.routes.printers.printer_manager") as manager:
+            manager.get_status.return_value = state
+            response = await async_client.get(f"/api/v1/printers/{printer.id}/print/objects/preview?size=32")
+
+        if not has_active_preview:
+            assert response.status_code == 404
+            return
+        assert response.status_code == 200
+        assert response.content[:14] == struct.pack("<4sHHHI", b"BBS1", 32, 32, 1, 0x030201)
+        assert response.content[14:2062] == b"\x00\xf8" * 1024
+        assert response.content[2062:] == (bytes(16) + b"\x01" * 16) * 32
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
     async def test_cover_pick_view_404s_rather_than_serving_a_render(
         self, async_client: AsyncClient, printer_factory, db_session, tmp_path
     ):

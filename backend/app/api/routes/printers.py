@@ -9,6 +9,7 @@ from typing import Annotated, Literal
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
+from PIL import Image
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
@@ -107,6 +108,7 @@ from backend.app.services.printer_media import (
     remove_printer_files_zip,
     start_printer_files_job,
 )
+from backend.app.services.skip_object_preview import encode_skip_object_preview
 from backend.app.services.slicer_filament_resolver import _ORCA_PROFILE_ID, lookup_orca_filament_id
 from backend.app.services.slot_nozzle import reports_two_nozzles, resolve_slot_nozzle
 from backend.app.services.thumbnail_transform import ThumbnailTransformError, transform_thumbnail
@@ -1740,6 +1742,8 @@ async def _produce_cover_image(
                 # mask over plate 3's layout would resolve clicks to whichever
                 # object happened to occupy that pixel on a different plate.
                 thumbnail_paths = [f"Metadata/pick_{plate_num}.png"]
+            elif view == "top-exact":
+                thumbnail_paths = [f"Metadata/top_{plate_num}.png"]
             elif view == "top":
                 thumbnail_paths = [
                     f"Metadata/top_{plate_num}.png",
@@ -1778,7 +1782,7 @@ async def _produce_cover_image(
             # dark pixels yield small integers that collide with real IDs, so a
             # click would select an arbitrary object and skip it irreversibly.
             # A 404 is what tells the UI to fall back to the checklist.
-            if view != "pick":
+            if view not in ("pick", "top-exact"):
                 for name in zf.namelist():
                     if name.startswith("Metadata/") and name.endswith(".png"):
                         image_data = zf.read(name)
@@ -4591,6 +4595,36 @@ async def get_printable_objects(
         "is_printing": client.state.state in ("RUNNING", "PAUSE"),
         "bbox_all": getattr(client.state, "printable_objects_bbox_all", None),
     }
+
+
+@router.get("/{printer_id}/print/objects/preview", response_class=Response)
+async def get_skip_object_preview(
+    printer_id: int,
+    size: Annotated[int, Query(ge=32, le=320)] = 128,
+    _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_READ),
+):
+    """Get an RGB565 preview and an indexed pick mask for the active plate."""
+    state = printer_manager.get_status(printer_id)
+    if not state or not state.connected or state.state not in ("RUNNING", "PAUSE"):
+        raise HTTPException(404, "No active print")
+    job = (state.subtask_id, state.subtask_name, state.gcode_file, resolve_plate_id(state))
+
+    preview = await get_printer_cover(printer_id, view="top-exact", _=None)
+    mask = await get_printer_cover(printer_id, view="pick", _=None)
+    try:
+        data = await asyncio.to_thread(encode_skip_object_preview, preview.body, mask.body, size)
+    except (ValueError, OSError, Image.DecompressionBombError) as exc:
+        raise HTTPException(422, "Active plate preview and mask could not be paired") from exc
+
+    current = printer_manager.get_status(printer_id)
+    if (
+        not current
+        or not current.connected
+        or current.state not in ("RUNNING", "PAUSE")
+        or (current.subtask_id, current.subtask_name, current.gcode_file, resolve_plate_id(current)) != job
+    ):
+        raise HTTPException(409, "Print changed while preparing preview")
+    return Response(content=data, media_type="application/octet-stream", headers={"Cache-Control": "no-store"})
 
 
 @router.post("/{printer_id}/print/skip-objects")
