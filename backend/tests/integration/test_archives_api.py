@@ -286,6 +286,51 @@ class TestArchivesAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
+    async def test_compact_archive_files_filter_by_printer(
+        self, async_client: AsyncClient, archive_factory, printer_factory, db_session
+    ):
+        printer = await printer_factory()
+        other = await printer_factory()
+        historical = await archive_factory(printer.id)
+        historical.printer_id = other.id
+        await db_session.commit()
+        current = await archive_factory(printer.id)
+        await archive_factory(other.id)
+        await archive_factory(None, with_run=False)
+
+        response = await async_client.get(f"/api/v1/archives/compact?printer_id={printer.id}&limit=1")
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()["items"]] == [current.id]
+        assert response.json()["next_offset"] == 1
+
+        next_page = await async_client.get(f"/api/v1/archives/compact?printer_id={printer.id}&limit=1&offset=1")
+        assert next_page.status_code == 200
+        assert [item["id"] for item in next_page.json()["items"]] == [historical.id]
+        assert next_page.json()["next_offset"] is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_compact_archive_files_search_name_and_filename(self, async_client, archive_factory, printer_factory):
+        printer = await printer_factory()
+        named = await archive_factory(printer.id, print_name="Cable Clip")
+        filename = await archive_factory(printer.id, filename="clip_v2.gcode.3mf")
+        await archive_factory(printer.id, filename="clip-v2.gcode.3mf")
+        await archive_factory(None, print_name="Another Clip", with_run=False)
+        url = "/api/v1/archives/compact"
+
+        response = await async_client.get(url, params={"printer_id": printer.id, "search": " cAbLe "})
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()["items"]] == [named.id]
+
+        response = await async_client.get(url, params={"printer_id": printer.id, "search": "CLIP_V2"})
+        assert response.status_code == 200
+        assert [item["id"] for item in response.json()["items"]] == [filename.id]
+
+        response = await async_client.get(url, params={"printer_id": printer.id, "search": "another"})
+        assert response.json() == {"items": [], "next_offset": None}
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
     async def test_compact_archive_plate_and_filaments(
         self, async_client: AsyncClient, archive_factory, monkeypatch, tmp_path
     ):

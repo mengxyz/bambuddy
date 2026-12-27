@@ -683,6 +683,8 @@ def archive_to_response(
 async def list_archive_files(
     limit: Annotated[int, Query(ge=1, le=32)] = 12,
     offset: Annotated[int, Query(ge=0)] = 0,
+    printer_id: Annotated[int | None, Query(ge=1)] = None,
+    search: Annotated[str | None, Query(max_length=128)] = None,
     db: AsyncSession = Depends(get_db, scope="function"),
     auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
         require_ownership_permission(
@@ -694,6 +696,19 @@ async def list_archive_files(
 ) -> ArchiveFilePage:
     """Page through archive files for a device's file browser."""
     user, can_read_all = auth_result
+    visible = _visible_archive_clauses(user, can_read_all, printer_scope)
+    if printer_id is not None:
+        if not printer_scope.allows(printer_id):
+            return ArchiveFilePage(items=[], next_offset=None)
+        visible.append(printed_on_clause(printer_id))
+    term = search.strip() if search else ""
+    if term:
+        visible.append(
+            or_(
+                PrintArchive.print_name.icontains(term, autoescape=True),
+                PrintArchive.filename.icontains(term, autoescape=True),
+            )
+        )
     rows = (
         await db.execute(
             select(
@@ -709,7 +724,7 @@ async def list_archive_files(
                 PrintArchive.deleted_at.is_(None),
                 PrintArchive.file_path != "",
                 PrintArchive.file_size > 0,
-                *_visible_archive_clauses(user, can_read_all, printer_scope),
+                *visible,
             )
             .order_by(PrintArchive.created_at.desc().nulls_last(), PrintArchive.id.desc())
             .limit(limit + 1)
