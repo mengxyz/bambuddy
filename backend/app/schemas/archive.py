@@ -81,6 +81,20 @@ def _per_print(default: Any = ..., description: str = _PER_PRINT) -> Any:
     return Field(default, description=description, json_schema_extra={"deprecated": True})
 
 
+class ArchiveFileCard(BaseModel):
+    id: int
+    name: str
+    seconds: int | None
+    grams: float | None
+    has_thumbnail: bool
+    model: str | None
+
+
+class ArchiveFilePage(BaseModel):
+    items: list[ArchiveFileCard]
+    next_offset: int | None
+
+
 class ArchiveResponse(BaseModel):
     id: int
     printer_id: int | None = _per_print()

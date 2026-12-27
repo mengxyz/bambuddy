@@ -6,6 +6,7 @@ Tests the full request/response cycle for /api/v1/archives/ endpoints.
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
+from zipfile import ZipFile
 
 import pytest
 from httpx import AsyncClient
@@ -242,6 +243,106 @@ class TestArchivesAPI:
         data = response.json()
         assert isinstance(data, list)
         assert len(data) == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_compact_archive_files_pagination(self, async_client: AsyncClient, archive_factory):
+        created_at = datetime(2026, 1, 1)
+        oldest = await archive_factory(None, created_at=created_at, with_run=False)
+        newest = await archive_factory(
+            None,
+            created_at=created_at,
+            print_name=None,
+            filename="new.gcode.3mf",
+            thumbnail_path="archives/test/thumbnail.png",
+            sliced_for_model="P1S",
+            with_run=False,
+        )
+        await archive_factory(None, file_path="", file_size=0, with_run=False)
+        await archive_factory(None, deleted_at=created_at, with_run=False)
+
+        first = await async_client.get("/api/v1/archives/compact?limit=1")
+        assert first.status_code == 200
+        assert first.json() == {
+            "items": [
+                {
+                    "id": newest.id,
+                    "name": "new.gcode.3mf",
+                    "seconds": 3600,
+                    "grams": 50.0,
+                    "has_thumbnail": True,
+                    "model": "P1S",
+                }
+            ],
+            "next_offset": 1,
+        }
+        rest = await async_client.get("/api/v1/archives/compact?limit=1&offset=1")
+        assert rest.status_code == 200
+        assert rest.json()["items"][0]["id"] == oldest.id
+        assert rest.json()["next_offset"] is None
+
+        oversized = await async_client.get("/api/v1/archives/compact?limit=10000")
+        assert oversized.status_code == 422
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_compact_archive_plate_and_filaments(
+        self, async_client: AsyncClient, archive_factory, monkeypatch, tmp_path
+    ):
+        monkeypatch.setattr(settings, "base_dir", tmp_path)
+        monkeypatch.setattr(
+            "backend.app.api.routes.archives.extract_nozzle_mapping_from_3mf",
+            lambda zf, plate_id: {3: 1} if plate_id == 2 else None,
+        )
+        archive = await archive_factory(None, file_path="two.gcode.3mf", with_run=False)
+        with ZipFile(tmp_path / archive.file_path, "w") as file:
+            file.writestr("Metadata/plate_1.gcode", "G28")
+            file.writestr("Metadata/plate_2.gcode", "G28")
+            file.writestr("Metadata/plate_2.png", "")
+            file.writestr(
+                "Metadata/slice_info.config",
+                """<config>
+                  <plate>
+                    <metadata key="index" value="1"/>
+                    <filament id="1" type="PETG" color="#FF0000" used_g="5"/>
+                  </plate>
+                  <plate>
+                    <metadata key="index" value="2"/>
+                    <metadata key="prediction" value="120"/>
+                    <metadata key="weight" value="9.5"/>
+                    <filament id="3" type="PLA" color="#00FF00" used_g="9.5"/>
+                    <object name="Bracket"/>
+                  </plate>
+                </config>""",
+            )
+
+        base = f"/api/v1/archives/{archive.id}"
+        response = await async_client.get(f"{base}/plates?compact=true")
+        assert response.status_code == 200
+        assert response.json()["has_gcode"] is True
+        assert [plate["index"] for plate in response.json()["plates"]] == [1, 2]
+        assert response.json()["plates"][1] == {
+            "index": 2,
+            "name": "Bracket",
+            "has_thumbnail": True,
+            "print_time_seconds": 120,
+            "filament_used_grams": 9.5,
+        }
+        response = await async_client.get(f"{base}/filament-requirements?plate_id=2&compact=true")
+        assert response.status_code == 200
+        assert response.json() == {
+            "plate_id": 2,
+            "filaments": [
+                {
+                    "slot_id": 3,
+                    "type": "PLA",
+                    "color": "#00FF00",
+                    "used_grams": 9.5,
+                    "nozzle_id": 1,
+                    "used_in_plate": True,
+                }
+            ],
+        }
 
     @pytest.mark.asyncio
     @pytest.mark.integration

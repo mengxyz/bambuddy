@@ -42,7 +42,14 @@ from backend.app.models.printer import Printer
 from backend.app.models.project import Project
 from backend.app.models.spool_usage_history import SpoolUsageHistory
 from backend.app.models.user import User
-from backend.app.schemas.archive import ArchiveResponse, ArchiveSlim, ArchiveStats, ArchiveUpdate
+from backend.app.schemas.archive import (
+    ArchiveFileCard,
+    ArchiveFilePage,
+    ArchiveResponse,
+    ArchiveSlim,
+    ArchiveStats,
+    ArchiveUpdate,
+)
 from backend.app.schemas.print_log import PrintLogResponse
 from backend.app.schemas.slicer import SliceRequest
 from backend.app.services.archive import ArchiveService, printed_on_clause
@@ -670,6 +677,59 @@ def archive_to_response(
             data[key] = run_aggregate.get(key)
 
     return data
+
+
+@router.get("/compact", response_model=ArchiveFilePage)
+async def list_archive_files(
+    limit: Annotated[int, Query(ge=1, le=32)] = 12,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
+        require_ownership_permission(
+            Permission.ARCHIVES_READ_ALL,
+            Permission.ARCHIVES_READ_OWN,
+        )
+    ),
+    printer_scope: PrinterScope = RequestPrinterScope,
+) -> ArchiveFilePage:
+    """Page through archive files for a device's file browser."""
+    user, can_read_all = auth_result
+    rows = (
+        await db.execute(
+            select(
+                PrintArchive.id,
+                PrintArchive.print_name,
+                PrintArchive.filename,
+                PrintArchive.print_time_seconds,
+                PrintArchive.filament_used_grams,
+                PrintArchive.thumbnail_path.is_not(None).label("has_thumbnail"),
+                PrintArchive.sliced_for_model,
+            )
+            .where(
+                PrintArchive.deleted_at.is_(None),
+                PrintArchive.file_path != "",
+                PrintArchive.file_size > 0,
+                *_visible_archive_clauses(user, can_read_all, printer_scope),
+            )
+            .order_by(PrintArchive.created_at.desc().nulls_last(), PrintArchive.id.desc())
+            .limit(limit + 1)
+            .offset(offset)
+        )
+    ).all()
+    return ArchiveFilePage(
+        items=[
+            ArchiveFileCard(
+                id=row.id,
+                name=row.print_name or row.filename,
+                seconds=row.print_time_seconds,
+                grams=row.filament_used_grams,
+                has_thumbnail=row.has_thumbnail,
+                model=row.sliced_for_model,
+            )
+            for row in rows[:limit]
+        ],
+        next_offset=offset + limit if len(rows) > limit else None,
+    )
 
 
 @router.get("/", response_model=list[ArchiveResponse])
@@ -5181,11 +5241,13 @@ async def get_archive_plates(
         )
     ),
     printer_scope: PrinterScope = RequestPrinterScope,
+    compact: bool = False,
 ):
     """Get available plates from a multi-plate 3MF archive.
 
     Returns a list of plates with their index, name, thumbnail availability,
     and filament requirements. For single-plate exports, returns a single plate.
+    Compact responses carry the plate picker fields and defer filaments to the selected plate.
     """
     import re
 
@@ -5215,8 +5277,9 @@ async def get_archive_plates(
     try:
         with zipfile.ZipFile(file_path, "r") as zf:
             namelist = zf.namelist()
-            embedded_presets = extract_embedded_presets_from_3mf(zf)
-            if _PROJECT_SETTINGS_PATH in namelist:
+            if not compact:
+                embedded_presets = extract_embedded_presets_from_3mf(zf)
+            if not compact and _PROJECT_SETTINGS_PATH in namelist:
                 try:
                     design_overrides = [
                         o._asdict()
@@ -5265,7 +5328,7 @@ async def get_archive_plates(
                         seen_indices.add(index)
                         plate_indices.append(index)
 
-            if not plate_indices:
+            if not plate_indices and not compact:
                 # No plate metadata found
                 return {
                     "archive_id": archive_id,
@@ -5479,6 +5542,20 @@ async def get_archive_plates(
     # to preview gcode — the viewer, skip-objects — can gate on this instead of
     # 404-ing on every plate request.
     has_gcode = bool(gcode_files)
+    if compact:
+        return {
+            "has_gcode": has_gcode,
+            "plates": [
+                {
+                    "index": plate["index"],
+                    "name": plate["name"],
+                    "has_thumbnail": plate["has_thumbnail"],
+                    "print_time_seconds": plate["print_time_seconds"],
+                    "filament_used_grams": plate["filament_used_grams"],
+                }
+                for plate in plates
+            ],
+        }
     return {
         "archive_id": archive_id,
         "filename": archive.filename,
@@ -5590,6 +5667,7 @@ async def get_filament_requirements(
         )
     ),
     printer_scope: PrinterScope = RequestPrinterScope,
+    compact: bool = False,
 ):
     """Get filament requirements from the archived 3MF file.
 
@@ -5599,6 +5677,7 @@ async def get_filament_requirements(
     Args:
         archive_id: The archive ID
         plate_id: Optional plate index to filter filaments for (for multi-plate files)
+        compact: Return only the tray mapping fields.
     """
     import defusedxml.ElementTree as ET
 
@@ -5740,6 +5819,22 @@ async def get_filament_requirements(
 
     except Exception as e:
         logger.warning("Failed to parse filament requirements from archive %s: %s", archive_id, e)
+
+    if compact:
+        return {
+            "plate_id": plate_id,
+            "filaments": [
+                {
+                    "slot_id": filament["slot_id"],
+                    "type": filament.get("type", ""),
+                    "color": filament.get("color", ""),
+                    "used_grams": filament.get("used_grams"),
+                    "nozzle_id": filament.get("nozzle_id"),
+                    "used_in_plate": filament.get("used_in_plate", True),
+                }
+                for filament in filaments
+            ],
+        }
 
     return {
         "archive_id": archive_id,
