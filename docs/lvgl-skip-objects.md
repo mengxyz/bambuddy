@@ -11,6 +11,8 @@ Use the configured Bambuddy base URL and its numeric printer ID. Send the normal
 3. Copy `bambuddy_skip_objects.c` and `bambuddy_skip_objects.h` from `examples/lvgl/` into your firmware component and add the C file to the build. The LVGL image, list, button, label, and flex support must be enabled. Allocate an aligned RGB565 work buffer of at most `size * size` 16-bit pixels.
 4. Call `bb_skip_view_create()` on the LVGL thread after the downloads complete. Keep the view, downloaded bytes, work buffer, and object rows alive until the view is deleted.
 
+To let the LVGL background show through, append `&transparent=true` to the preview URL and use the updated component. It renders the slicer's alpha with `LV_COLOR_FORMAT_RGB565A8`. Enable `LV_DRAW_SW_SUPPORT_RGB565A8` and allocate `(3 * size * size + 1) / 2` 16-bit work-buffer elements for this mode. An opaque background in the source preview remains opaque.
+
 ```c
 bb_skip_view_create(&skip_view, parent, asset, asset_length,
                     framebuffer, framebuffer_pixels, rows, row_count,
@@ -27,14 +29,15 @@ Handle networking in a worker task. Enable submission during an active print fro
 
 ## Binary preview format
 
-The response begins with the ASCII magic `BBS1`. Integers and RGB565 pixels are little-endian. The image and mask are row-major with no row padding.
+The response begins with the ASCII magic `BBS1`, or `BBS2` for a transparent preview. Integers and RGB565 pixels are little-endian. All pixel planes are row-major with no row padding.
 
 | Field | Size |
 |---|---|
-| Magic `BBS1` | 4 bytes |
+| Magic `BBS1` or `BBS2` | 4 bytes |
 | Width, height, ID count | Three unsigned 16-bit integers |
 | Object ID table | One unsigned 32-bit printer object ID per entry |
 | Preview | Two RGB565 bytes per pixel |
 | Pick mask | One index per pixel. Zero is background. Index 1 points to the first ID in the table. |
+| Alpha plane (`BBS2` only) | One byte per pixel, from 0 for transparent to 255 for opaque |
 
 At 128 × 128, the asset uses about 48 KiB plus the ID table. The LVGL component uses another 32 KiB for its tinted RGB565 copy. The preview uses the active plate's exact top view and pick mask. If the slicer omitted either, Bambuddy returns a 404 and the list remains available.

@@ -23,6 +23,7 @@ typedef struct {
     const uint8_t *id_table;
     const uint8_t *preview;
     const uint8_t *mask;
+    const uint8_t *alpha;
     uint16_t *framebuffer;
     uint16_t mask_ids;
     bb_skip_object_t *objects;
@@ -32,7 +33,8 @@ typedef struct {
 } bb_skip_view_t;
 
 /* Caller owns the view, asset, framebuffer, and rows until root is deleted.
- * A NULL asset enables list-only mode. Call on the LVGL thread. */
+ * Transparent assets require ceil(3 * width * height / 2) uint16_t buffer
+ * elements. A NULL asset enables list-only mode. Call on the LVGL thread. */
 bool bb_skip_view_create(bb_skip_view_t *view, lv_obj_t *parent,
                          const uint8_t *asset, size_t asset_bytes,
                          uint16_t *framebuffer, size_t framebuffer_pixels,

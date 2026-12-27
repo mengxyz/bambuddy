@@ -4641,6 +4641,7 @@ async def get_printable_objects(
 async def get_skip_object_preview(
     printer_id: int,
     size: Annotated[int, Query(ge=32, le=320)] = 128,
+    transparent: bool = False,
     _=RequirePrinterPermissionIfAuthEnabled(Permission.PRINTERS_READ),
 ):
     """Get an RGB565 preview and an indexed pick mask for the active plate."""
@@ -4652,7 +4653,9 @@ async def get_skip_object_preview(
     preview = await get_printer_cover(printer_id, view="top-exact", _=None)
     mask = await get_printer_cover(printer_id, view="pick", _=None)
     try:
-        data = await asyncio.to_thread(encode_skip_object_preview, preview.body, mask.body, size)
+        data = await asyncio.to_thread(
+            encode_skip_object_preview, preview.body, mask.body, size, transparent=transparent
+        )
     except (ValueError, OSError, Image.DecompressionBombError) as exc:
         raise HTTPException(422, "Active plate preview and mask could not be paired") from exc
 

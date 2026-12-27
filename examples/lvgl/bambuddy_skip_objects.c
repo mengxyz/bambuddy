@@ -40,9 +40,12 @@ static void redraw(bb_skip_view_t *view)
 
     if (!view->image) return;
     const size_t pixels = (size_t)view->descriptor.header.w * view->descriptor.header.h;
+    uint8_t *alpha = (uint8_t *)(view->framebuffer + pixels);
     for (size_t i = 0; i < pixels; ++i) {
         const uint16_t base = read_u16(view->preview + i * 2);
-        switch (tint[view->mask[i]]) {
+        const uint8_t style = tint[view->mask[i]];
+        if (view->alpha) alpha[i] = style == NORMAL ? view->alpha[i] : 255;
+        switch (style) {
         case SELECTED: view->framebuffer[i] = 0x2e49; break;
         case SKIPPED: view->framebuffer[i] = 0x7bef; break;
         default: view->framebuffer[i] = base; break;
@@ -102,15 +105,20 @@ bool bb_skip_view_create(bb_skip_view_t *view, lv_obj_t *parent,
 {
     uint16_t width = 0, height = 0, mask_ids = 0;
     size_t pixels = 0, preview_offset = 0;
+    bool transparent = false;
     if (asset) {
-        if (asset_bytes < 10 || memcmp(asset, "BBS1", 4) != 0) return false;
+        if (asset_bytes < 10) return false;
+        transparent = memcmp(asset, "BBS2", 4) == 0;
+        if (!transparent && memcmp(asset, "BBS1", 4) != 0) return false;
         width = read_u16(asset + 4);
         height = read_u16(asset + 6);
         mask_ids = read_u16(asset + 8);
         if (!width || !height || width > 320 || height > 320 || mask_ids > 255) return false;
         pixels = (size_t)width * height;
         preview_offset = 10U + mask_ids * 4U;
-        if (asset_bytes != preview_offset + pixels * 3U || !framebuffer || framebuffer_pixels < pixels) return false;
+        size_t frame_elements = pixels + (transparent ? (pixels + 1U) / 2U : 0);
+        if (asset_bytes != preview_offset + pixels * (transparent ? 4U : 3U) ||
+            !framebuffer || framebuffer_pixels < frame_elements) return false;
     }
 
     *view = (bb_skip_view_t){
@@ -121,15 +129,17 @@ bool bb_skip_view_create(bb_skip_view_t *view, lv_obj_t *parent,
     lv_obj_set_size(view->root, lv_pct(100), lv_pct(100));
     lv_obj_set_flex_flow(view->root, LV_FLEX_FLOW_ROW);
     if (asset) {
+        if (transparent) lv_obj_set_style_bg_opa(view->root, LV_OPA_TRANSP, 0);
         view->id_table = asset + 10;
         view->preview = asset + preview_offset;
         view->mask = view->preview + pixels * 2U;
+        view->alpha = transparent ? view->mask + pixels : NULL;
         view->descriptor.header.magic = LV_IMAGE_HEADER_MAGIC;
-        view->descriptor.header.cf = LV_COLOR_FORMAT_RGB565;
+        view->descriptor.header.cf = transparent ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565;
         view->descriptor.header.w = width;
         view->descriptor.header.h = height;
         view->descriptor.header.stride = width * 2U;
-        view->descriptor.data_size = pixels * 2U;
+        view->descriptor.data_size = pixels * (transparent ? 3U : 2U);
         view->descriptor.data = (const uint8_t *)framebuffer;
         view->image = lv_image_create(view->root);
         lv_image_set_src(view->image, &view->descriptor);

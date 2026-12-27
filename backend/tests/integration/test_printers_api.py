@@ -1166,7 +1166,8 @@ class TestPrintersAPI:
         from backend.app.services.bambu_ftp import cache_3mf_download
         from backend.app.services.bambu_mqtt import PrinterState
 
-        preview = Image.new("RGB", (32, 32), (255, 0, 0))
+        preview = Image.new("RGBA", (32, 32), (255, 0, 0, 255))
+        preview.putpixel((0, 0), (255, 0, 0, 0))
         mask = Image.new("RGBA", (32, 32), (1, 2, 3, 0))
         mask.paste((1, 2, 3, 255), (16, 0, 32, 32))
         preview_png = io.BytesIO()
@@ -1187,15 +1188,22 @@ class TestPrintersAPI:
         state = PrinterState(connected=True, state="RUNNING", subtask_name=subtask_name, gcode_file=path.name)
         with patch("backend.app.api.routes.printers.printer_manager") as manager:
             manager.get_status.return_value = state
-            response = await async_client.get(f"/api/v1/printers/{printer.id}/print/objects/preview?size=32")
+            url = f"/api/v1/printers/{printer.id}/print/objects/preview?size=32"
+            response = await async_client.get(url)
+            transparent = await async_client.get(f"{url}&transparent=true")
 
         if not has_active_preview:
             assert response.status_code == 404
+            assert transparent.status_code == 404
             return
         assert response.status_code == 200
         assert response.content[:14] == struct.pack("<4sHHHI", b"BBS1", 32, 32, 1, 0x030201)
-        assert response.content[14:2062] == b"\x00\xf8" * 1024
+        assert response.content[14:2062] == struct.pack("<H", 0x18C3) + b"\x00\xf8" * 1023
         assert response.content[2062:] == (bytes(16) + b"\x01" * 16) * 32
+        assert transparent.status_code == 200
+        assert transparent.content[:14] == struct.pack("<4sHHHI", b"BBS2", 32, 32, 1, 0x030201)
+        assert transparent.content[2062:3086] == response.content[2062:]
+        assert transparent.content[3086:] == b"\x00" + b"\xff" * 1023
 
     @pytest.mark.asyncio
     @pytest.mark.integration
