@@ -3,6 +3,7 @@
 Tests the full request/response cycle for /api/v1/archives/ endpoints.
 """
 
+import io
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -51,6 +52,34 @@ class TestArchivesAPI:
         assert cached.status_code == 304
         assert cached.content == b""
         assert cached.headers["etag"] == etag
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_resized_archive_png_can_preserve_transparency(
+        self, async_client: AsyncClient, archive_factory, monkeypatch, tmp_path
+    ):
+        from PIL import Image
+
+        monkeypatch.setattr(settings, "base_dir", tmp_path)
+        Image.new("RGBA", (640, 320), (0, 174, 66, 128)).save(tmp_path / "thumbnail.png")
+        archive = await archive_factory(None, thumbnail_path="thumbnail.png", with_run=False)
+        url = f"/api/v1/archives/{archive.id}/thumbnail?width=160&height=128&format=png"
+
+        opaque = await async_client.get(url)
+        assert opaque.status_code == 200
+        with Image.open(io.BytesIO(opaque.content)) as image:
+            assert image.mode == "RGB"
+
+        transparent = await async_client.get(
+            f"{url}&transparent=true", headers={"If-None-Match": opaque.headers["etag"]}
+        )
+        assert transparent.status_code == 200
+        assert transparent.headers["etag"] != opaque.headers["etag"]
+        with Image.open(io.BytesIO(transparent.content)) as image:
+            assert image.size == (160, 128)
+            assert image.mode == "RGBA"
+            assert image.getpixel((0, 0))[3] == 0
+            assert image.getpixel((80, 64))[3] == 128
 
     @pytest.mark.asyncio
     @pytest.mark.integration

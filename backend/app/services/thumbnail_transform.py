@@ -79,6 +79,8 @@ def transform_thumbnail_file(
     height: int | None,
     image_format: str,
     quality: int,
+    *,
+    transparent: bool = False,
 ) -> bytes:
     """Read and transform a stored thumbnail with a bounded in-memory cache.
 
@@ -86,4 +88,4 @@ def transform_thumbnail_file(
     at the same path cannot serve stale pixels. They are otherwise unused.
     """
     del mtime_ns, file_size
-    return transform_thumbnail(Path(path).read_bytes(), width, height, image_format, quality)
+    return transform_thumbnail(Path(path).read_bytes(), width, height, image_format, quality, transparent=transparent)

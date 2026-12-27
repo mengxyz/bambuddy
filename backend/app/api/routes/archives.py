@@ -3228,6 +3228,7 @@ async def get_thumbnail(
     height: Annotated[int | None, Query(ge=16, le=1024)] = None,
     image_format: Annotated[Literal["png", "jpeg"], Query(alias="format")] = "png",
     quality: Annotated[int, Query(ge=1, le=95)] = 80,
+    transparent: bool = False,
     printer_scope: PrinterScope = MediaOrRequestPrinterScope,
 ):
     """Get the thumbnail image.
@@ -3250,7 +3251,10 @@ async def get_thumbnail(
     # replaces the thumbnail at the same path still becomes visible.
     stat = thumb_path.stat()
     cache_control = "private, max-age=3600, must-revalidate"
+    transparent = transparent and image_format == "png"
     variant = f"{width or 0}x{height or 0}-{image_format}-{quality}"
+    if transparent:
+        variant += "-transparent"
     etag = f'"{stat.st_mtime_ns}-{stat.st_size}-{variant}"'
     response_headers = {"Cache-Control": cache_control, "ETag": etag}
     if request.headers.get("if-none-match") == etag:
@@ -3267,6 +3271,7 @@ async def get_thumbnail(
                 height,
                 image_format,
                 quality,
+                transparent=transparent,
             )
         except ThumbnailTransformError as exc:
             raise HTTPException(status_code=422, detail="Thumbnail could not be resized") from exc
