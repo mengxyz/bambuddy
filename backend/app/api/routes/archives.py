@@ -684,6 +684,7 @@ async def list_archive_files(
     limit: Annotated[int, Query(ge=1, le=32)] = 12,
     offset: Annotated[int, Query(ge=0)] = 0,
     printer_id: Annotated[int | None, Query(ge=1)] = None,
+    model: Annotated[str | None, Query(max_length=50)] = None,
     search: Annotated[str | None, Query(max_length=128)] = None,
     db: AsyncSession = Depends(get_db, scope="function"),
     auth_result: tuple[User | ApiKeyActor | None, bool] = Depends(
@@ -701,6 +702,8 @@ async def list_archive_files(
         if not printer_scope.allows(printer_id):
             return ArchiveFilePage(items=[], next_offset=None)
         visible.append(printed_on_clause(printer_id))
+    if model and model.strip():
+        visible.append(func.lower(func.trim(PrintArchive.sliced_for_model)) == model.strip().lower())
     term = search.strip() if search else ""
     if term:
         visible.append(
@@ -1651,6 +1654,7 @@ async def export_archives(
     format: str = Query("csv", description="Export format: csv or xlsx"),
     fields: str | None = Query(None, description="Comma-separated field names"),
     printer_id: int | None = None,
+    model: Annotated[str | None, Query(max_length=50)] = None,
     project_id: int | None = None,
     status: str | None = None,
     date_from: str | None = Query(None, description="Start date (ISO format)"),
@@ -1720,6 +1724,7 @@ async def export_archives(
             format=format,
             fields=field_list,
             printer_id=printer_id,
+            model=model,
             project_id=project_id,
             status=status,
             date_from=date_from_dt,

@@ -6142,6 +6142,7 @@ export const api = {
     format?: 'csv' | 'xlsx';
     fields?: string[];
     printerId?: number;
+    model?: string;
     projectId?: number;
     status?: string;
     dateFrom?: string;
@@ -6152,6 +6153,7 @@ export const api = {
     if (options?.format) params.set('format', options.format);
     if (options?.fields) params.set('fields', options.fields.join(','));
     if (options?.printerId) params.set('printer_id', String(options.printerId));
+    if (options?.model) params.set('model', options.model);
     if (options?.projectId) params.set('project_id', String(options.projectId));
     if (options?.status) params.set('status', options.status);
     if (options?.dateFrom) params.set('date_from', options.dateFrom);

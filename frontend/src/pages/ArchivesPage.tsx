@@ -3119,6 +3119,7 @@ export function ArchivesPage() {
   const { hasPermission, hasAnyPermission } = useAuth();
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
+  const [filterModel, setFilterModel] = useState(() => localStorage.getItem('archiveFilterModel') || '');
   const [filterPrinter, setFilterPrinter] = useState<number | null>(() => {
     const saved = localStorage.getItem('archiveFilterPrinter');
     return saved ? Number(saved) : null;
@@ -3344,8 +3345,8 @@ export function ArchivesPage() {
   }, [highlightedArchiveId, pendingNavigation, showToast, t]);
 
   const { data: archives, isLoading, dataUpdatedAt: archivesUpdatedAt, refetch: refetchArchives } = useQuery({
-    queryKey: ['archives', filterPrinter],
-    queryFn: () => api.getArchives(filterPrinter || undefined),
+    queryKey: ['archives', null],
+    queryFn: () => api.getArchives(),
   });
 
   // ?highlight=<archive id> (the queue card's and a project's archive links)
@@ -3702,6 +3703,11 @@ export function ArchivesPage() {
   }, [filterPrinter]);
 
   useEffect(() => {
+    if (filterModel) localStorage.setItem('archiveFilterModel', filterModel);
+    else localStorage.removeItem('archiveFilterModel');
+  }, [filterModel]);
+
+  useEffect(() => {
     if (filterMaterial) {
       localStorage.setItem('archiveFilterMaterial', filterMaterial);
     } else {
@@ -3748,7 +3754,7 @@ export function ArchivesPage() {
   // Reset page when filters/search/sort/collection change
   useEffect(() => {
     setPageIndex(0);
-  }, [search, filterPrinter, filterMaterial, filterColors, colorFilterMode, filterFavorites, hideFailed, filterUnconfirmed, hideDuplicates, filterTag, filterFileType, sortBy, collection]);
+  }, [search, filterModel, filterMaterial, filterColors, colorFilterMode, filterFavorites, hideFailed, filterUnconfirmed, hideDuplicates, filterTag, filterFileType, sortBy, collection]);
 
   useEffect(() => {
     try { localStorage.setItem('archivePageSize', String(pageSize)); } catch { /* ignore */ }
@@ -3827,8 +3833,16 @@ export function ArchivesPage() {
     archives?.flatMap(a => a.tags?.split(',').map(t => t.trim()) || []).filter(Boolean) || []
   )].sort();
 
+  const archiveModels = [...new Set(
+    archives?.flatMap(a => {
+      const model = a.sliced_for_model?.trim().toUpperCase();
+      return model ? [model] : [];
+    }) || []
+  )].sort();
+
   const filteredArchives = archives
     ?.filter((a) => {
+      if (filterModel && a.sliced_for_model?.trim().toUpperCase() !== filterModel) return false;
       // Collection filter
       const now = new Date();
       const archiveDate = parseUTCDate(a.created_at) || new Date(0);
@@ -3999,7 +4013,7 @@ export function ArchivesPage() {
 
   const clearTopFilters = () => {
     setSearch('');
-    setFilterPrinter(null);
+    setFilterModel('');
     setFilterMaterial(null);
     setFilterFavorites(false);
     setHideFailed(false);
@@ -4009,7 +4023,7 @@ export function ArchivesPage() {
     setFilterFileType('all');
   };
 
-  const hasTopFilters = search || filterPrinter || filterMaterial || filterFavorites || hideFailed || filterUnconfirmed || hideDuplicates || filterTag || filterFileType !== 'all';
+  const hasTopFilters = search || filterModel || filterMaterial || filterFavorites || hideFailed || filterUnconfirmed || hideDuplicates || filterTag || filterFileType !== 'all';
 
   // Page-wide drag-and-drop upload (#1510). The hook covers the three cancel
   // paths the previous inline implementation missed (drag-out-of-window, Escape,
@@ -4276,7 +4290,8 @@ export function ArchivesPage() {
                     try {
                       const { blob, filename } = await api.exportArchives({
                         format: 'csv',
-                        printerId: filterPrinter || undefined,
+                        printerId: viewMode === 'log' ? filterPrinter || undefined : undefined,
+                        model: viewMode === 'log' ? undefined : filterModel || undefined,
                         // As the Failed collection shows them.
                         status: collection === 'failed' ? 'failed,aborted' : undefined,
                         search: search || undefined,
@@ -4306,7 +4321,8 @@ export function ArchivesPage() {
                     try {
                       const { blob, filename } = await api.exportArchives({
                         format: 'xlsx',
-                        printerId: filterPrinter || undefined,
+                        printerId: viewMode === 'log' ? filterPrinter || undefined : undefined,
+                        model: viewMode === 'log' ? undefined : filterModel || undefined,
                         // As the Failed collection shows them.
                         status: collection === 'failed' ? 'failed,aborted' : undefined,
                         search: search || undefined,
@@ -4432,15 +4448,13 @@ export function ArchivesPage() {
               <Filter className="w-4 h-4 text-bambu-gray hidden md:block" />
               <select
                 className="px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
-                value={filterPrinter || ''}
-                onChange={(e) =>
-                  setFilterPrinter(e.target.value ? Number(e.target.value) : null)
-                }
+                value={filterModel}
+                onChange={(e) => setFilterModel(e.target.value)}
               >
-                <option value="">All Printers</option>
-                {printers?.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
+                <option value="">{t('printerAccess.allModels')}</option>
+                {archiveModels.map((model) => (
+                  <option key={model} value={model}>
+                    {model}
                   </option>
                 ))}
               </select>
@@ -4646,7 +4660,6 @@ export function ArchivesPage() {
         <Card className="p-6">
           <CalendarView
             archives={filteredArchives || []}
-            printerId={filterPrinter}
             onPrintClick={(archiveId, runId) => navigate(`/archives/${archiveId}${runId != null ? `?run=${runId}` : ''}`)}
             highlightedArchiveId={highlightedArchiveId}
           />

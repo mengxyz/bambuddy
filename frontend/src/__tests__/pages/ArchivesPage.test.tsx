@@ -213,12 +213,19 @@ describe('ArchivesPage', () => {
       });
     });
 
-    it('has printer filter', async () => {
+    it('filters unassigned uploads by the model they were sliced for', async () => {
+      server.use(http.get('/api/v1/archives/', () => HttpResponse.json([
+        { ...mockArchives[0], printer_id: null, sliced_for_model: 'X2D' },
+        { ...mockArchives[1], sliced_for_model: 'X1C' },
+      ])));
       render(<ArchivesPage />);
 
-      await waitFor(() => {
-        expect(screen.getByText('All Printers')).toBeInTheDocument();
-      });
+      const allModels = await screen.findByRole('option', { name: 'All models' });
+      fireEvent.change(allModels.closest('select')!, { target: { value: 'X2D' } });
+      expect(screen.getByText('Benchy')).toBeInTheDocument();
+      expect(screen.queryByText('Bracket v2')).not.toBeInTheDocument();
+      fireEvent.change(allModels.closest('select')!, { target: { value: '' } });
+      expect(screen.getByText('Bracket v2')).toBeInTheDocument();
     });
 
     it('has project filter', async () => {

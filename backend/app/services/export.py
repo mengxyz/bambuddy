@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -168,6 +168,7 @@ class ExportService:
         search: str | None = None,
         visible_to_user_id: int | None = None,
         printer_scope: PrinterScope | None = None,
+        model: str | None = None,
     ) -> tuple[bytes, str, str]:
         """Export archives to CSV or Excel format, one row per print.
 
@@ -196,6 +197,8 @@ class ExportService:
         )
         if project_id:
             query = query.where(PrintArchive.project_id == project_id)
+        if model and model.strip():
+            query = query.where(func.lower(func.trim(PrintArchive.sliced_for_model)) == model.strip().lower())
         if visible_to_user_id is not None:
             query = query.where(PrintArchive.created_by_id == visible_to_user_id)
         from backend.app.core.row_visibility import archive_scope_clause

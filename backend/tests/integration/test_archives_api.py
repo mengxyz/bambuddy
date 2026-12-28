@@ -360,6 +360,24 @@ class TestArchivesAPI:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
+    async def test_compact_archive_files_filter_by_sliced_model(self, async_client, archive_factory, printer_factory):
+        printer = await printer_factory(model="X2D")
+        uploaded = await archive_factory(None, sliced_for_model="X2D", print_name="New Clip", with_run=False)
+        printed = await archive_factory(printer.id, sliced_for_model="X2D", print_name="Old Clip")
+        await archive_factory(None, sliced_for_model="A1", print_name="A1 Clip", with_run=False)
+        await archive_factory(printer.id, sliced_for_model=None, print_name="Unknown Clip")
+
+        response = await async_client.get("/api/v1/archives/compact", params={"model": " x2d ", "search": "clip"})
+        assert response.status_code == 200
+        assert {item["id"] for item in response.json()["items"]} == {uploaded.id, printed.id}
+
+        export = await async_client.get("/api/v1/archives/export", params={"model": "X2D", "fields": "print_name"})
+        assert export.status_code == 200
+        assert "New Clip" in export.text and "Old Clip" in export.text
+        assert "A1 Clip" not in export.text and "Unknown Clip" not in export.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.integration
     async def test_compact_archive_plate_and_filaments(
         self, async_client: AsyncClient, archive_factory, monkeypatch, tmp_path
     ):
