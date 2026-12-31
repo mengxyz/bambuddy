@@ -8,6 +8,7 @@ import { DiagnosticModal } from '../../components/spoolbuddy/DiagnosticModal';
 import { FileText, Wand2, Zap } from 'lucide-react';
 import { parseUTCDate } from '../../utils/date';
 import { useKioskDevice } from '../../hooks/useKioskDevice';
+import { NO_AUTOFILL, NO_AUTOFILL_SECRET } from '../../utils/noAutofill';
 
 
 function formatUptime(seconds: number): string {
@@ -26,8 +27,9 @@ function formatDateTime(iso: string | null): string {
     d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
 }
 
-const BLANK_OPTIONS = [
-  { label: 'Off', value: 0 },
+// label null = Off, translated at render (t isn't available at module load)
+const BLANK_OPTIONS: { label: string | null; value: number }[] = [
+  { label: null, value: 0 },
   { label: '1m', value: 60 },
   { label: '2m', value: 120 },
   { label: '5m', value: 300 },
@@ -173,6 +175,7 @@ function DeviceTab({ device }: { device: SpoolBuddyDevice }) {
             {t('spoolbuddy.settings.systemConfig', 'Backend & Auth')}
           </h3>
           <input
+            {...NO_AUTOFILL}
             value={backendUrl}
             onChange={(e) => setBackendUrl(e.target.value)}
             placeholder="http://192.168.1.100:5000"
@@ -180,6 +183,7 @@ function DeviceTab({ device }: { device: SpoolBuddyDevice }) {
           />
           <div className="flex gap-2">
             <input
+              {...NO_AUTOFILL_SECRET}
               type="password"
               value={apiToken}
               onChange={(e) => setApiToken(e.target.value)}
@@ -363,7 +367,7 @@ function DisplayTab({ device, onBrightnessChange }: {
                   : 'bg-zinc-700 text-zinc-300 hover:bg-zinc-600'
               }`}
             >
-              {opt.label}
+              {opt.label ?? t('common.off')}
             </button>
           ))}
         </div>
@@ -757,7 +761,7 @@ function UpdatesTab({ device }: { device: SpoolBuddyDevice }) {
       await spoolbuddyApi.triggerUpdate(device.device_id);
       // Don't clear busy — keep showing spinner until isUpdating takes over or timeout
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to trigger update');
+      setError(e instanceof Error ? e.message : t('spoolbuddy.settings.triggerUpdateFailed', 'Failed to trigger update'));
       setBusy(null);
     }
   };

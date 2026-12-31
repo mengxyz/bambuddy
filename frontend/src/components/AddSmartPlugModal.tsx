@@ -6,6 +6,7 @@ import { api } from '../api/client';
 import type { SmartPlug, SmartPlugCreate, SmartPlugUpdate, DiscoveredTasmotaDevice } from '../api/client';
 import { Button } from './Button';
 import { SECRET_PLACEHOLDER, selectPlaceholderOnFocus } from '../utils/secrets';
+import { NO_AUTOFILL, NO_AUTOFILL_SECRET } from '../utils/noAutofill';
 
 interface AddSmartPlugModalProps {
   plug?: SmartPlug | null;
@@ -335,7 +336,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
     }
 
     if (plugType === 'tasmota' && !ipAddress.trim()) {
-      setError('IP address is required for Tasmota plugs');
+      setError(t('smartPlugs.tasmotaIpRequired'));
       return;
     }
 
@@ -1078,7 +1079,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                         type="text"
                         value={mqttEnergyTopic}
                         onChange={(e) => setMqttEnergyTopic(e.target.value)}
-                        placeholder="Same as power topic, or different"
+                        placeholder={t('smartPlugs.sameAsPowerTopic')}
                         className="w-full px-3 py-2 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:border-bambu-green focus:outline-none"
                       />
                     </div>
@@ -1146,7 +1147,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                         type="text"
                         value={mqttStateTopic}
                         onChange={(e) => setMqttStateTopic(e.target.value)}
-                        placeholder="Same as power topic, or different"
+                        placeholder={t('smartPlugs.sameAsPowerTopic')}
                         className="w-full px-3 py-2 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg text-white placeholder-bambu-gray focus:border-bambu-green focus:outline-none"
                       />
                     </div>
@@ -1516,6 +1517,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                 <div>
                   <label className="block text-sm text-bambu-gray mb-1">{t('smartPlugs.username')}</label>
                   <input
+                    {...NO_AUTOFILL}
                     type="text"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
@@ -1526,6 +1528,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                 <div>
                   <label className="block text-sm text-bambu-gray mb-1">{t('smartPlugs.password')}</label>
                   <input
+                    {...NO_AUTOFILL_SECRET}
                     type="password"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
@@ -1614,7 +1617,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                       type="number"
                       value={powerAlertHigh}
                       onChange={(e) => setPowerAlertHigh(e.target.value)}
-                      placeholder="e.g. 200"
+                      placeholder={t('smartPlugs.examplePlaceholder', { value: 200 })}
                       min="0"
                       max="5000"
                       className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
@@ -1626,7 +1629,7 @@ export function AddSmartPlugModal({ plug, onClose }: AddSmartPlugModalProps) {
                       type="number"
                       value={powerAlertLow}
                       onChange={(e) => setPowerAlertLow(e.target.value)}
-                      placeholder="e.g. 10"
+                      placeholder={t('smartPlugs.examplePlaceholder', { value: 10 })}
                       min="0"
                       max="5000"
                       className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"

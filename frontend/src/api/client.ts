@@ -1,6 +1,6 @@
 import type { KProfileWriteResult } from '../utils/kprofileWrite';
 import type { BambuCatalogColor } from '../utils/colors';
-import type { ArchivePlatesResponse, LibraryFilePlatesResponse } from '../types/plates';
+import type { ArchivePlatesResponse, LibraryFilePlatesResponse, MixedFilament } from '../types/plates';
 import { batched, byField, byId } from './batch';
 
 const API_BASE = '/api/v1';
@@ -125,9 +125,22 @@ function parseContentDispositionFilename(header: string | null): string | null {
   return standardMatch?.[1] || null;
 }
 
-function buildSlicerUrlFilename(filename: string): string {
+/** Extensions the desktop slicers open over the handoff (`DESKTOP_SLICEABLE_FILE_TYPES`). */
+const SLICER_URL_EXTENSIONS = ['3mf', 'stl', 'step', 'stp'];
+
+/**
+ * The name at the end of a slicer download URL. The slicer picks its loader
+ * from this name, not from the bytes, so it has to end in the file's real
+ * extension: an STL named `x.stl.3mf` is read as a 3MF and fails (#3849).
+ * A display name without one (#1413) gets the file's type, or `.3mf` when the
+ * type is not known.
+ */
+function buildSlicerUrlFilename(filename: string, fileType?: string | null): string {
   const safe = filename.replace(/[/\\?#]/g, '_');
-  return safe.toLowerCase().endsWith('.3mf') ? safe : `${safe}.3mf`;
+  const lower = safe.toLowerCase();
+  const type = (fileType || '').toLowerCase();
+  if (type) return lower.endsWith(`.${type}`) ? safe : `${safe}.${type}`;
+  return SLICER_URL_EXTENSIONS.some((ext) => lower.endsWith(`.${ext}`)) ? safe : `${safe}.3mf`;
 }
 
 /** POST JSON and return the response body as a Blob (label PDFs and images). */
@@ -388,6 +401,8 @@ export interface CamWallPrinter {
   layer_num: number | null;
   total_layers: number | null;
   hms_errors: HMSError[];
+  // A queue job heating the printer (#3839): stage and soak only.
+  queue_preheat?: Pick<QueuePreheat, 'stage' | 'soak_seconds' | 'soak_ends_at'> | null;
 }
 
 // Streaming-overlay feed (#2613). The subset of print state the /overlay page
@@ -416,6 +431,30 @@ export interface OverlayStatus {
 }
 
 // Printer types
+
+// Built-in inventory entries offered as filament overrides (#3590).
+/** One inventory entry (type + colour + variant). */
+export interface InventoryFilament {
+  type: string;
+  /** "#RRGGBB" */
+  color: string;
+  /** Specific Bambu variant id, '' when the spool's preset resolves to none. */
+  tray_info_idx: string;
+  subtype: string;
+  color_name: string;
+  rgba: string | null;
+  extra_colors: string | null;
+  effect_type: string | null;
+  spool_count: number;
+  remaining_grams: number;
+}
+
+export interface InventoryFilamentsResponse {
+  /** False in Spoolman mode, where there is no built-in inventory. */
+  inventory_available: boolean;
+  filaments: InventoryFilament[];
+}
+
 // Printer locations (groups) and their appearance (#2962). `id` is null for a
 // location only printers carry, with no row of its own yet.
 export interface PrinterLocation {
@@ -490,10 +529,14 @@ export interface Printer {
   external_camera_snapshot_url: string | null;  // optional single-frame override (#1177)
   camera_rotation: number;  // 0, 90, 180, 270 degrees
   camera_light_auto: boolean;  // picked for the chamber light when camera_light_mode is 'selected' (#1655)
+  plate_capacity: number | null;  // plates the plate changer holds; null = no counting (#3575)
+  plate_changer_show_count: boolean;  // show the plate count on the printer card (#3575)
+  plates_remaining: number | null;  // plates left before a refill / bin emptying is due (#3575)
   plate_detection_enabled: boolean;  // Check plate before print
   plate_detection_roi?: PlateDetectionROI;  // ROI for plate detection
   wear_cost_per_hour: number | null;  // Wear cost per printing hour (#694)
   dispatch_priority: number | null;  // Place in the pick order of any-model jobs, lowest first (#2915)
+  require_plate_clear: boolean | null;  // Own "Require plate-clear confirmation", null follows the app setting (#2860)
   wled_config: WLEDConfig | null;
   created_at: string;
   updated_at: string;
@@ -544,6 +587,7 @@ export interface AMSTray {
   drying_time: number | null;      // RFID-recommended drying time (hours)
   state: number | null;            // AMS tray state: 9=empty, 10=spool present not loaded, 11=loaded
   exists?: boolean | null;         // Firmware tray_exist_bits: spool physically present (non-RFID → "?" not "Empty", #2527)
+  in_hotend?: boolean | null;      // Rack AMS (AMS 3H/3P): this slot's filament is in its hotend; null elsewhere (#3737)
 }
 
 export interface AMSUnit {
@@ -561,12 +605,53 @@ export interface AMSUnit {
   dry_sf_reason: number[]; // Cannot-dry reasons (1=InsufficientPower, 8=NeedPluginPower)
   dry_target_temp: number | null; // Active-cycle target °C (Bambu does not echo)
   dry_filament: string | null;    // Active-cycle filament name we sent
+  dry_duration_hours?: number | null; // Active-cycle length we sent; null when unknown (started at the printer, or before a restart)
   module_type: string;    // "ams", "ams_f1", "n3f", "n3s", "n10a" (H3C AMS 3H)
   ams_type?: number | null;  // Bambu Studio's AMS type (utils/trayIds AmsType), 6 = AMS 3H
   // The AMS 3H dryer: its two slots (tray ids 0-8) and that zone's humidity (%) and temperature.
   dryer_slots?: number[];
   dryer_humidity?: number | null;
   dryer_temp?: number | null;
+}
+
+// What an AMS dryer should dry at (#3892), from GET .../ams/{ams_id}/drying-plan.
+// The same plan auto-drying uses; the popover only shows it.
+export interface DryingPlanTray {
+  slot: number;  // 0-based slot in the unit
+  material: string | null;  // null for an empty slot
+  filament_id: string | null;
+  name: string | null;  // Bambu Studio's preset name, else the tray's own
+  filament: string | null;
+  source: 'studio' | 'tag' | 'material' | null;  // null: no settings, not counted
+  temp: number | null;
+  hours: number | null;
+  fully_dryable: boolean | null;  // null when unknown
+  heat_distortion_temp: number | null;
+  opted_out: boolean;
+  limiting: boolean;  // set the plan's temperature
+  longest: boolean;  // set the plan's time
+  // The printer reports the slot empty; the inventory spool assigned to it
+  // (put in without feeding the filament) was planned instead.
+  assigned_not_loaded: boolean;
+  // A rack AMS slot the printer reports empty whose filament is fed to the
+  // same hotend through its bypass inlet: planned from that external input.
+  bypass: boolean;
+}
+
+export interface DryingPlan {
+  printer_id: number;
+  ams_id: number;
+  dryer: string;  // "n3f", "n3s", "n10a", "n11a"
+  printing: boolean;
+  dryer_slots: number[] | null;  // null: the dryer heats the whole unit
+  temp: number | null;
+  hours: number | null;
+  filament: string | null;
+  inlet_safe_temp: number | null;
+  pull_out_slots: number[];
+  limiting_slots: number[];
+  longest_slots: number[];
+  trays: DryingPlanTray[];
 }
 
 export interface ScheduledDrying {
@@ -613,6 +698,7 @@ export interface NozzleRackSlot {
   filament_id: string;
   filament_type: string;  // Material type (e.g. "PLA", "PETG")
   addr_id?: number | null;  // H3C: home rack position 0-8 (the mounted hotend reports id 0)
+  snow?: number | null;  // The slot whose filament it holds, (ams_id << 8) | slot (#3737)
 }
 
 export interface PrintOptions {
@@ -673,6 +759,36 @@ export interface UsbCamera {
   capabilities: string[];
   driver?: string;
   formats?: string[];
+}
+
+/** A queue job heating the printer before its upload (#3839). Times are ISO UTC. */
+export interface QueuePreheat {
+  queue_item_id: number;
+  created_by_id?: number | null;
+  job_name: string | null;
+  stage: 'preheat' | 'soak';
+  bed_target: number;
+  /** 0 when the job wants no chamber temperature. */
+  chamber_target: number;
+  /** The chamber target is waited for (the printer has a sensor). */
+  chamber_measured: boolean;
+  started_at: string;
+  wait_ends_at: string | null;
+  soak_seconds: number;
+  soak_ends_at: string | null;
+  /** The wait ended at the limit before the targets were reached. */
+  timed_out: boolean;
+  bed_reached: number | null;
+  chamber_reached: number | null;
+}
+
+export interface PreheatNote {
+  kind: 'max_wait';
+  waited_seconds: number;
+  bed: number;
+  bed_target: number;
+  chamber: number | null;
+  chamber_target: number;
 }
 
 export interface PrinterStatus {
@@ -804,6 +920,8 @@ export interface PrinterStatus {
   // Queue: printer is awaiting user ack that the build plate was cleared after a
   // finished/failed print. Persisted across restarts (#961).
   awaiting_plate_clear: boolean;
+  // A queue job heating this printer before it is sent (#3839).
+  queue_preheat?: QueuePreheat | null;
   // AMS drying support
   supports_drying: boolean;
   // The AMS can dry, but only from the printer's own screen (P1 series, #2533).
@@ -812,6 +930,7 @@ export interface PrinterStatus {
   supports_chamber_heater?: boolean;
   chamber_heater_source?: 'native' | 'home_assistant' | null;
   external_chamber?: ExternalChamberStatus | null;
+  panda_breath?: PandaBreathState | null;
 }
 
 export interface ExternalChamberStatus {
@@ -881,6 +1000,32 @@ export interface ExternalChamberEntity {
   attributes: Record<string, unknown>;
 }
 
+export type PandaBreathMode = 'auto mode' | 'power on' | 'filament drying';
+
+export interface PandaBreathState {
+  device_id: string;
+  online: boolean | null;
+  chamber_temp: number | null;
+  target_temp: number | null;
+  work_on: boolean | null;
+  mode: string | null;
+  filament_drying_mode: string | null;
+  drying_running: boolean | null;
+  drying_remaining_min: number | null;
+}
+
+export interface PandaBreathCommand {
+  work_on?: boolean;
+  mode?: PandaBreathMode;
+  target_temp?: number;
+}
+
+export interface PandaBreathStatus {
+  enabled: boolean;
+  connected: boolean;
+  devices: (PandaBreathState & { bound: boolean; printer_id: number | null; printer_name: string | null })[];
+}
+
 export interface PrinterCreate {
   name: string;
   serial_number: string;
@@ -900,10 +1045,14 @@ export interface PrinterCreate {
   external_camera_snapshot_url?: string | null;
   camera_rotation?: number;
   camera_light_auto?: boolean;
+  plate_capacity?: number | null;
+  plates_remaining?: number | null;
+  plate_changer_show_count?: boolean;
   plate_detection_enabled?: boolean;
   plate_detection_roi?: PlateDetectionROI;
   wear_cost_per_hour?: number | null;
   dispatch_priority?: number | null;
+  require_plate_clear?: boolean | null;
   wled_config?: WLEDConfig | null;
 }
 
@@ -989,6 +1138,8 @@ export type VerdictSource = 'dialog' | 'link' | 'plate_clear' | 'printer_card' |
 
 export interface Archive {
   id: number;
+  // The file clears its own plate; reprints start with this setting (#3576)
+  clears_plate: boolean;
   printer_id: number | null;
   project_id: number | null;
   project_name: string | null;
@@ -1094,6 +1245,7 @@ export interface ArchiveSlim {
 export interface PrintLogEntry {
   id: number;
   archive_id: number | null;
+  queue_item_id?: number | null;
   print_name: string | null;
   plate_id?: number | null;
   printer_name: string | null;
@@ -1339,10 +1491,15 @@ export interface ProjectAttachment {
   uploaded_at: string;
 }
 
-// Completed-run count for one library file inside a project (#1897)
+// Print status of one library file inside a project (#1897). The counters
+// after completed_count are optional: an older backend sends only that one.
 export interface ProjectFileProgress {
   file_id: number;
-  completed_count: number;
+  completed_count: number; // completed runs, rejected ones excluded
+  queued_count?: number; // pending queue items
+  printing_count?: number; // queue items printing now
+  failed_count?: number; // failed / aborted / cancelled / stopped runs
+  rejected_count?: number; // completed runs the user rejected
 }
 
 export interface ArchivePreview {
@@ -1572,6 +1729,7 @@ export interface AppSettings {
   save_thumbnails: boolean;
   capture_finish_photo: boolean;
   finish_photo_restore_plate: boolean;
+  delete_timelapse_from_printer?: boolean;
   default_filament_cost: number;
   currency: string;
   energy_cost_per_kwh: number;
@@ -1652,6 +1810,11 @@ export interface AppSettings {
   mqtt_password: string;
   mqtt_topic_prefix: string;
   mqtt_use_tls: boolean;
+  // Home Assistant MQTT discovery for the relay (#3724)
+  mqtt_ha_discovery_enabled: boolean;
+  mqtt_ha_discovery_prefix: string;
+  // BIQU Panda Breath heaters on the same broker (#1466)
+  panda_breath_enabled: boolean;
   // External URL for notifications
   external_url: string;
   // Directory holding docker-compose.yml, shown in the update instructions (#2664)
@@ -1690,6 +1853,8 @@ export interface AppSettings {
   // Prometheus metrics
   prometheus_enabled: boolean;
   prometheus_token: string;
+  // MCP endpoint at /mcp for AI assistants (#3818)
+  mcp_enabled: boolean;
   // Bed cooled threshold
   bed_cooled_threshold: number;
   // Minutes before a slicer pause to send the pause heads-up (#2984)
@@ -1700,6 +1865,8 @@ export interface AppSettings {
   session_max_hours: number;
   // User email notifications toggle
   user_notifications_enabled: boolean;
+  // Admin-only: fill {submitted_by_email} in print notifications
+  notification_submitter_email_enabled: boolean;
   // Default print options
   default_bed_levelling: CalibrationMode;
   default_flow_cali: CalibrationMode;
@@ -1719,12 +1886,22 @@ export interface AppSettings {
   // Finance budget reset window
   billing_enabled: boolean;
   printer_kill_switch_enabled: boolean;
+  // Charging policy (#3581): what a print's wallet charge is made of
+  billing_completed_energy: boolean;
+  billing_completed_wear: boolean;
+  billing_failed_filament: 'proportional' | 'full' | 'none';
+  billing_failed_energy: boolean;
+  billing_failed_wear: boolean;
   finance_budget_reset_day: number;
   finance_budget_reset_timezone: string;
   // Plate-clear confirmation
   require_plate_clear: boolean;
+  // Switch on a printer waiting for plate confirmation for its own queue (#3345)
+  queue_wake_awaiting_plate_clear: boolean;
   // Shortest job first scheduling
   queue_shortest_first: boolean;
+  // Offer the built-in inventory's colours in the print dialog's filament override (#3590).
+  filament_override_inventory: boolean;
   // Which printer an any-model job takes when several can run it (#2915).
   model_dispatch_order: ModelDispatchOrder;
   // How many printers the queue may upload to at once (#2555). 1 restores the
@@ -1737,6 +1914,17 @@ export interface AppSettings {
   // target derives from the loaded AMS filament types via
   // preheat_filament_targets (JSON map of type → °C, max across loaded
   // slots); the per-item override field bypasses derivation.
+  // Skip jobs whose filament is not loaded instead of holding them (#3587);
+  // after queue_max_wait_hours (null = no limit) a skipped job gets priority.
+  queue_loaded_filament_first: boolean;
+  queue_max_wait_hours: number | null;
+  // Read the AMS spools loaded during a print before a queued job starts (#3131).
+  queue_reread_unidentified_spools: boolean;
+  // Preheat / heat-soak before queued prints (#1468). Master toggle is the
+  // default for new queue items; per-item PrintQueueItem.preheat_override can
+  // flip the decision per print. Chamber target derives from the loaded AMS
+  // filament types via preheat_filament_targets (JSON map of type → °C, max
+  // across loaded slots); the per-item override field bypasses derivation.
   preheat_enabled: boolean;
   preheat_filament_targets: string;
   preheat_max_wait_seconds: number;
@@ -1788,14 +1976,48 @@ export interface AppSettings {
   // Server-backed so two admins seed the same alert rules and a restore
   // brings them back; see utils/locationSensorDefaults.ts.
   location_sensor_alert_defaults: string;
+  // Markdown on the Connect slicer page, above the user's virtual printers (#3602).
+  virtual_printer_connect_instructions: string;
+  // Direct label printing (#3612). Optional: older payloads lack them.
+  label_printer_type?: LabelPrinterType;
+  label_printer_host?: string;
+  label_printer_model?: LabelPrinterModel;
+  label_printer_tape?: LabelPrinterTape;
 }
+
+// Direct label printing (#3612). Mirror of backend label_printers.
+export type LabelPrinterType = '' | 'brother_ql';
+export const LABEL_PRINTER_MODELS = ['QL-600', 'QL-800', 'QL-810W', 'QL-820NWB'] as const;
+export type LabelPrinterModel = (typeof LABEL_PRINTER_MODELS)[number];
+export const LABEL_PRINTER_TAPES = ['12', '29', '38', '50', '54', '62', '29x90', '62x29'] as const;
+export type LabelPrinterTape = (typeof LABEL_PRINTER_TAPES)[number];
+
+// Brother DK continuous tape part numbers, shared by settings and label dialogs.
+export const LABEL_PRINTER_TAPE_PARTS: Readonly<Partial<Record<string, string>>> = {
+  '12': 'DK-22214',
+  '29': 'DK-22210',
+  '38': 'DK-22225',
+  '50': 'DK-22223',
+  '54': 'DK-22211',
+  '62': 'DK-22205',
+};
+
+// Nominal fixed media dimensions; the backend determines the printable area.
+export const LABEL_PRINTER_DIE_CUT: Readonly<Partial<Record<string, { width: number; length: number; part: string }>>> = {
+  '29x90': { width: 29, length: 90, part: 'DK-11201' },
+  '62x29': { width: 62, length: 29, part: 'DK-11209' },
+};
 
 export type AppSettingsUpdate = Partial<Omit<AppSettings, 'octoeverywhere_api_key_configured'>>;
 
 // Settings as a page sees them: everything from GET /settings for a user who
 // may read it, otherwise the subset /settings/ui-preferences and
 // /settings/ui-flags serve, which reports G-code snippets only as set or not.
-export type UiSettings = Partial<AppSettings> & { has_gcode_snippets?: boolean };
+export type UiSettings = Partial<AppSettings> & {
+  has_gcode_snippets?: boolean;
+  // Derived by /settings/ui-flags: a label printer type and address are set (#3612).
+  label_printer_configured?: boolean;
+};
 
 // MQTT relay status
 export interface MQTTStatus {
@@ -1853,6 +2075,59 @@ export interface OrcaDevicePollResponse {
   email: string | null;
   user_id: string | null;
 }
+
+// 3D Filament Profiles (#2981): device-flow connection, filament lookup and
+// the 3DFP filament a spool is linked to.
+export interface ThreeDfpDeviceStartResponse {
+  user_code: string;
+  verification_uri: string;
+  verification_uri_complete: string;
+  interval: number;
+  expires_in: number;
+}
+
+export type ThreeDfpDevicePollStatus = OrcaDevicePollStatus;
+
+export interface ThreeDfpStatusResponse {
+  connected: boolean;
+  email: string | null;
+}
+
+export interface ThreeDfpAccount {
+  email: string | null;
+  plan: string | null;
+  active_scopes: string[];
+  quota: { limit: number | null; remaining: number | null; resets_at: string | null } | null;
+  upgrade_url: string | null;
+}
+
+export interface ThreeDfpStore {
+  region: string | null;
+  price: number | null;
+  currency: string | null;
+  availability: string | null;
+  updated_at: string | null;
+  url: string;
+}
+
+export interface ThreeDfpFilament {
+  id: number;
+  brand_name: string | null;
+  material: string | null;
+  material_type: string | null;
+  color: string | null;
+  rgb: string | null;
+  bambu_filament_id: string | null;
+  discontinued: boolean;
+  url: string | null;
+  nominal_weight: number | null;
+  spool_weight: number | null;
+  temp_min: number | null;
+  temp_max: number | null;
+  stores: ThreeDfpStore[];
+}
+
+export type ThreeDfpInventory = 'inventory' | 'spoolman';
 
 export interface OrcaAuthStatusResponse {
   connected: boolean;
@@ -2113,6 +2388,9 @@ export interface SlicerPresetValues {
 }
 
 export interface SliceRequest {
+  // Bambu Studio mixed filaments (#3919): per-mix shares or gradient range and
+  // the mix's new color, written into the copy sent to the slicer only.
+  mixed_edits?: Array<{ slot_id: number; ratios?: number[]; gradient_range?: [number, number]; color: string }>;
   printer_preset_id?: number;
   process_preset_id?: number;
   filament_preset_id?: number;
@@ -2133,6 +2411,9 @@ export interface SliceRequest {
   // preset's own default_filament_colour, then the source plate's colour).
   filament_colours?: string[];
   plate?: number;
+  // With plate 0 on a multi-plate 3MF: one file per plate instead of one
+  // multi-plate file (#2818).
+  one_file_per_plate?: boolean;
   export_3mf?: boolean;
   // Build-plate override (#1337). When omitted, the slicer uses the process
   // preset's curr_bed_type as-is. A name from BambuStudio / OrcaSlicer's
@@ -2151,16 +2432,54 @@ export interface SliceRequest {
   // onto the resolved process JSON after the designer's carried tweaks, so an
   // explicit choice here wins. Omitted when the panel is untouched.
   process_overrides?: Record<string, string | string[]>;
+  // Filament settings per slot (#3878), same plate order as
+  // `filament_presets`: one sparse `{setting: value}` map each of the values
+  // the user typed, which win over the preset and over the file's values
+  // carried by `design_filament_setting_keys`. The backend takes nozzle_temperature,
+  // nozzle_temperature_initial_layer, filament_flow_ratio,
+  // filament_retraction_length and filament_max_volumetric_speed, drops
+  // anything else or out of range with a warning (as for process_overrides),
+  // and writes them into that slot's filament profile after the preset. Omitted when nothing is set.
+  filament_setting_overrides?: Record<string, string>[];
+  // Per slot, the filament settings to carry from the source 3MF's own
+  // filament in that slot (#3878): keys only, like `design_overrides`; the
+  // backend reads the values from the file and honours only the keys the file
+  // changed for that slot. Omitted when none is ticked.
+  design_filament_setting_keys?: string[][];
   // Design settings carried from the source 3MF (#2622) — a list of keys the
   // file flags as changed from the system preset, not values.
   design_overrides?: string[];
+  // Additional printer-space angles per original 3MF build item (STL index 0).
+  // Omitted until edited; Auto-orient overrides rotation fields and
+  // Auto-arrange overrides translation fields independently.
+  object_rotations?: Array<{
+    instance_index: number;
+    x: number;
+    y: number;
+    z: number;
+    translate_x_mm?: number;
+    translate_y_mm?: number;
+  }>;
   // Layout passes the slicer runs before slicing (#2548), both off by
   // default because they move or rotate the objects the user laid out.
   // Unlike the fields above these are CLI actions rather than profile
   // values, so they apply on the embedded-settings path too.
   auto_orient?: boolean;
   auto_arrange?: boolean;
+  // 3MF only (#3865): copies of the plate on one bed. Above 1 the backend
+  // repeats the plate's objects and slices with arrange on. One plate only.
+  copies?: number;
+  // One flow per slicer extruder (#3136); omitted, the backend reads it from
+  // the printers, and slices for Standard when none says.
+  nozzle_volume_type?: ('Standard' | 'High Flow')[];
+  // Dual-nozzle printers (#3814): the side each filament prints from, one per
+  // filament_presets entry: 1 left, 2 right, 0 Bambuddy picks. Omitted, it
+  // picks every one.
+  filament_map?: NozzleSide[];
 }
+
+// A filament_map entry: 1 left nozzle, 2 right nozzle, 0 Bambuddy's pick (#3814).
+export type NozzleSide = 0 | 1 | 2;
 
 // GET /api/v1/slicer/presets — unified listing across cloud / local / standard.
 export type SlicerCloudStatus = 'ok' | 'not_authenticated' | 'expired' | 'unreachable';
@@ -2223,6 +2542,14 @@ export interface LoadedSpoolPrinter {
   // on a dual-nozzle printer, labelled left and right).
   external: LoadedSpoolTray[];
   external_holders: number;
+  // Fitted nozzles by MQTT extruder id (0 = right/main, 1 = left), for the
+  // Slice dialog's nozzle flow default (#3136). flow is null when the printer
+  // reports a material (X1 / P1) or nothing. Absent from an older backend.
+  nozzles?: { extruder_id: number; diameter: string | null; flow: string | null }[];
+  // A nozzle rack's (H2C) nozzles, carriage and dock, all extruder 0: the
+  // carriage prints with whichever a part needs, so its flow is the one they
+  // share at the profile's size. Empty or absent elsewhere.
+  rack?: { extruder_id: number; diameter: string | null; flow: string | null }[];
 }
 export interface LoadedSpoolsResponse {
   printers: LoadedSpoolPrinter[];
@@ -2254,6 +2581,8 @@ export interface SlicerPipeline {
   process_preset: PresetRef;
   filament_presets: PresetRef[];
   bed_type: string | null;
+  // The nozzle side per filament (#3814); null: Bambuddy picks them all.
+  filament_map?: NozzleSide[] | null;
   target_kind: 'specific_printer' | 'printer_class';
   target_printer_id: number | null;
   target_model_class: string | null;
@@ -2269,6 +2598,7 @@ export interface SlicerPipelineCreateRequest {
   process_preset: PresetRef;
   filament_presets: PresetRef[];
   bed_type?: string | null;
+  filament_map?: NozzleSide[] | null;
 }
 export type SlicerPipelineUpdateRequest = Partial<SlicerPipelineCreateRequest> & {
   target_kind?: 'specific_printer' | 'printer_class';
@@ -2388,6 +2718,9 @@ export interface SliceResponse {
    * slice. Surfaced to the user — a file filed somewhere they aren't looking
    * with no signal is what made #2810 invisible from the UI. */
   external_write_fallback?: string | null;
+  /** Every file the slice made, in plate order, when it made one per plate
+   * (#2818); the fields above describe the first of them. */
+  library_file_ids?: number[] | null;
 }
 
 export interface SliceArchiveResponse {
@@ -2397,6 +2730,8 @@ export interface SliceArchiveResponse {
   filament_used_g: number;
   filament_used_mm: number;
   used_embedded_settings: boolean;
+  /** As library_file_ids: every archive made, one per plate. */
+  archive_ids?: number[] | null;
 }
 
 // Background slice-job lifecycle. POST /slice returns 202 + this shape;
@@ -2515,6 +2850,8 @@ export interface CloudDevice {
 }
 
 // Smart Plug types
+export type SmartPlugTempSource = 'nozzle' | 'bed';
+
 export interface SmartPlug {
   id: number;
   name: string;
@@ -2574,6 +2911,9 @@ export interface SmartPlug {
   off_delay_mode: 'time' | 'temperature';
   off_delay_minutes: number;
   off_temp_threshold: number;
+  // #3464: what temperature mode waits for, and the bed's own threshold.
+  off_temp_source: SmartPlugTempSource;
+  off_bed_temp_threshold: number;
   // #1349: auto-off after AMS drying completes.
   auto_off_after_drying: boolean;
   off_delay_after_drying_minutes: number;
@@ -2654,6 +2994,9 @@ export interface SmartPlugCreate {
   off_delay_mode?: 'time' | 'temperature';
   off_delay_minutes?: number;
   off_temp_threshold?: number;
+  // #3464
+  off_temp_source?: SmartPlugTempSource;
+  off_bed_temp_threshold?: number;
   // #1349
   auto_off_after_drying?: boolean;
   off_delay_after_drying_minutes?: number;
@@ -2726,6 +3069,9 @@ export interface SmartPlugUpdate {
   off_delay_mode?: 'time' | 'temperature';
   off_delay_minutes?: number;
   off_temp_threshold?: number;
+  // #3464
+  off_temp_source?: SmartPlugTempSource;
+  off_bed_temp_threshold?: number;
   // #1349
   auto_off_after_drying?: boolean;
   off_delay_after_drying_minutes?: number;
@@ -2932,6 +3278,54 @@ export interface DiscoveredTasmotaDevice {
 }
 
 // Print Queue types
+// "To do" list of everything the queue waits on (#3615).
+export type QueueTodoKind =
+  | 'plate_clear'
+  | 'plate_changer_empty'
+  | 'no_sd_card'
+  | 'load_filament'
+  | 'start_staged'
+  | 'sensor_interlock'
+  | 'power_on_failed'
+  | 'last_print_failed'
+  | 'restore_file';
+export interface QueueTodoFilament {
+  type: string;
+  color: string;
+  color_name: string;
+  no_stock: boolean;
+  // The nozzle a dual-nozzle file wants it on: 0 right, 1 left; null when it names none.
+  nozzle?: number | null;
+  // Loaded, but its spool holds less than the job needs (#3137): not a filament to load.
+  short?: boolean;
+  // The tray of that spool; empty when it is not known or the entry lists several printers.
+  short_trays?: { ams_id: number; tray_id: number; remaining_grams: number | null }[];
+  // What the job prints of a short filament, in grams.
+  required_grams?: number | null;
+}
+export interface QueueTodoEntry {
+  kind: QueueTodoKind;
+  jobs: { id: number; name: string; can_start: boolean }[];
+  filaments: QueueTodoFilament[];
+  // Model-group load_filament: printers where loading lets the job start.
+  // last_print_failed: the printers whose failed last print holds the jobs.
+  printers: { id: number; name: string }[];
+  detail: string | null;
+  // plate_changer_empty: the count a refill resets the plate changer to (#3575).
+  plate_capacity?: number | null;
+  // last_print_failed: the model whose printers Resume clears (#4021).
+  model?: string | null;
+}
+export interface QueueTodoGroup {
+  printer_id: number | null;
+  printer_name: string;
+  target_model: string | null;
+  // The printer's model (a model group's target model), for naming its slots.
+  printer_model?: string | null;
+  entries: QueueTodoEntry[];
+}
+export interface QueueTodo { count: number; groups: QueueTodoGroup[] }
+
 export interface PrintQueueItem {
   print_speed_mode?: number | null;
   print_speed_after_layer?: number | null;
@@ -2942,6 +3336,9 @@ export interface PrintQueueItem {
   target_location: string | null;  // Target location filter for model-based assignment
   required_filament_types: string[] | null;  // Required filament types for model-based assignment
   waiting_reason: string | null;  // Why this job hasn't started yet (empty once it can)
+  // Models whose printers a waiting "any model" job is held from by their failed
+  // last print, for the Resume banner (#3965). Empty otherwise.
+  gate_failed_models?: string[];
   // Cross-model alternatives (#671), in priority order. Empty for ordinary
   // items. Present until dispatch resolves one, after which library_file_id and
   // target_model name the candidate that actually ran.
@@ -2950,11 +3347,20 @@ export interface PrintQueueItem {
     filename: string;
     target_model: string;
     position: number;
+    // This alternative's slice clears its own plate (#3576)
+    clears_plate: boolean;
+    // This alternative's own filament needs, checked for its model (#3815)
+    required_filament_types?: string[] | null;
+    filament_overrides?: PrintQueueItem['filament_overrides'];
+    // The plate this alternative prints (#3846)
+    plate_id?: number | null;
   }>;
   // Either archive_id OR library_file_id must be set (archive created at print start)
   archive_id: number | null;
   library_file_id: number | null;
   cost_center_id: number | null;
+  // The center's name, readable by anyone who may see the item (#4026)
+  cost_center_name?: string | null;
   estimated_cost: number | null;
   position: number;
   scheduled_time: string | null;
@@ -2974,6 +3380,9 @@ export interface PrintQueueItem {
   // AMS-slot pick (extra_data.slicer_ams_mapping) — a reprint reuses that
   // exact physical spool instead of re-deriving one from type/color.
   archive_has_slicer_ams_mapping: boolean;
+  // A virtual printer's job not printed yet: the slicer's AMS pick it keeps
+  // for its archive, when made against this row's printer.
+  slicer_ams_mapping?: number[] | null;
   ams_mapping: number[] | null;  // AMS slot mapping for multi-color prints
   filament_overrides: Array<{ slot_id: number; type: string; color: string; color_name?: string; tray_info_idx?: string; force_color_match?: boolean }> | null;  // Filament overrides for model-based assignment
   plate_id: number | null;  // Plate ID for multi-plate 3MF files
@@ -2987,9 +3396,13 @@ export interface PrintQueueItem {
   nozzle_offset_cali: CalibrationMode;
   // Ask for a post-print outcome verdict when this job completes (#1898)
   confirm_outcome: boolean;
+  // The file clears its own plate: no plate confirmation after a successful print (#3576)
+  clears_plate: boolean;
   preheat_override: 'inherit' | 'on' | 'off';
   preheat_chamber_target_override: number | null;
   preheat_chamber_mode_override: 'heat' | 'cool' | 'off' | null;
+  // The preheat's max wait ran out before its targets and the job went anyway (#3839).
+  preheat_note?: PreheatNote | null;
   status: 'pending' | 'printing' | 'completed' | 'failed' | 'skipped' | 'cancelled';
   started_at: string | null;
   completed_at: string | null;
@@ -3019,6 +3432,7 @@ export interface PrintQueueItem {
   been_jumped?: boolean;
   // Auto-print G-code injection
   gcode_injection?: boolean;
+  label?: string | null;  // The user's own label, such as an order number (#3847)
   cleanup_library_after_dispatch?: boolean;
   /** Which rack position each filament group prints from, on a nozzle-rack
    *  machine (#1784): `{ [group_id]: 1-based position }`. Re-checked against
@@ -3137,11 +3551,14 @@ export interface PrintQueueItemCreate {
   nozzle_offset_cali?: CalibrationMode;
   // Ask for a post-print outcome verdict when this job completes (#1898)
   confirm_outcome?: boolean;
+  // Omitted on create: taken from the library file, else the archive (#3576)
+  clears_plate?: boolean;
   preheat_override?: 'inherit' | 'on' | 'off';
   preheat_chamber_target_override?: number | null;
   preheat_chamber_mode_override?: 'heat' | 'cool' | 'off' | null;
   // Auto-print G-code injection
   gcode_injection?: boolean;
+  label?: string | null;  // The user's own label, such as an order number (#3847)
   // Batch: create multiple copies (creates a batch if > 1)
   quantity?: number;
   // Existing batch to add this item into (multi-plate auto-batch flow).
@@ -3172,6 +3589,8 @@ export interface QueueVariantCreate {
   ams_mapping?: number[] | null;
   nozzle_mapping?: number[] | null;
   filament_overrides?: Array<{ slot_id: number; type: string; color: string; color_name?: string; tray_info_idx?: string; force_color_match?: boolean }> | null;
+  /** This alternative's slice clears its own plate (#3576); omit to take the file's flag. */
+  clears_plate?: boolean;
 }
 
 export interface PrintBatchCreate {
@@ -3232,11 +3651,14 @@ export interface PrintQueueItemUpdate {
   nozzle_offset_cali?: CalibrationMode;
   // Ask for a post-print outcome verdict when this job completes (#1898)
   confirm_outcome?: boolean;
+  // Omitted = unchanged (#3576)
+  clears_plate?: boolean;
   preheat_override?: 'inherit' | 'on' | 'off';
   preheat_chamber_target_override?: number | null;
   preheat_chamber_mode_override?: 'heat' | 'cool' | 'off' | null;
   // Auto-print G-code injection
   gcode_injection?: boolean;
+  label?: string | null;  // The user's own label, such as an order number (#3847)
   cost_center_id?: number | null;
   estimated_cost?: number | null;
   /** Which rack position each filament group prints from, on a nozzle-rack
@@ -3262,11 +3684,14 @@ export interface PrintQueueBulkUpdate {
   nozzle_offset_cali?: CalibrationMode;
   // Ask for a post-print outcome verdict when this job completes (#1898)
   confirm_outcome?: boolean;
+  // Omitted = unchanged (#3576)
+  clears_plate?: boolean;
   preheat_override?: 'inherit' | 'on' | 'off';
   preheat_chamber_target_override?: number | null;
   preheat_chamber_mode_override?: 'heat' | 'cool' | 'off' | null;
   // Auto-print G-code injection
   gcode_injection?: boolean;
+  label?: string | null;  // The user's own label, such as an order number (#3847)
   cost_center_id?: number | null;
   estimated_cost?: number | null;
 }
@@ -3275,6 +3700,11 @@ export interface PrintQueueBulkUpdateResponse {
   updated_count: number;
   skipped_count: number;
   message: string;
+}
+
+export interface PrintQueueDuplicateResponse {
+  created_ids: number[];  // The copies, in the order asked for
+  skipped_count: number;  // Jobs that got no copy
 }
 
 // MQTT Logging types
@@ -3303,6 +3733,10 @@ export interface KProfile {
   ams_id: number;
   tray_id: number;
   setting_id: string | null;
+  // The one nozzle the profile was measured on, where the printer files it per
+  // nozzle (a hotend rack): 16 + rack position, and that hotend's serial.
+  nozzle_pos?: number | null;
+  nozzle_sn?: string | null;
 }
 
 export interface KProfileCreate {
@@ -3317,6 +3751,8 @@ export interface KProfileCreate {
   ams_id?: number;
   tray_id?: number;
   setting_id?: string | null;
+  nozzle_pos?: number | null;
+  nozzle_sn?: string | null;
 }
 
 export interface KProfileDelete {
@@ -3326,6 +3762,8 @@ export interface KProfileDelete {
   nozzle_diameter: string;  // e.g., "0.4"
   filament_id: string;  // Bambu filament identifier
   setting_id?: string | null;  // Setting ID (for X1C series)
+  nozzle_pos?: number | null;
+  nozzle_sn?: string | null;
 }
 
 export interface KProfilesResponse {
@@ -3378,6 +3816,19 @@ export type ProviderType = 'callmebot' | 'ntfy' | 'pushover' | 'telegram' | 'ema
 // How a Telegram provider collects the outcome verdict (#3046)
 export type TelegramVerdictMode = 'buttons' | 'reactions' | 'both';
 
+// Events that can carry a camera snapshot; a provider can skip it per event (#2877).
+export type NotificationPhotoEvent =
+  | 'print_start'
+  | 'print_complete'
+  | 'print_failed'
+  | 'print_stopped'
+  | 'print_progress'
+  | 'first_layer_complete'
+  | 'printer_error'
+  | 'ai_failure_detection'
+  | 'plate_not_empty'
+  | 'print_confirm_request';
+
 export interface NotificationProvider {
   id: number;
   name: string;
@@ -3385,6 +3836,7 @@ export interface NotificationProvider {
   enabled: boolean;
   config: Record<string, unknown>;
   attach_photo: boolean;
+  photo_skip_events: NotificationPhotoEvent[];
   // Print lifecycle events
   on_print_start: boolean;
   on_print_complete: boolean;
@@ -3403,6 +3855,7 @@ export interface NotificationProvider {
   // AMS environmental alarms (regular AMS)
   on_ams_humidity_high: boolean;
   on_ams_temperature_high: boolean;
+  on_ams_drying_complete: boolean;
   on_ams_drying_suspended: boolean;
   // AMS-HT environmental alarms
   on_ams_ht_humidity_high: boolean;
@@ -3410,8 +3863,10 @@ export interface NotificationProvider {
   // Build plate detection
   on_plate_not_empty: boolean;
   on_plate_clear_required: boolean;
+  on_plate_changer_empty: boolean;
   // Post-print outcome confirmation (#1898)
   on_print_confirm_request: boolean;
+  on_filament_out_of_stock: boolean;
   telegram_verdict_mode: TelegramVerdictMode;
   // Bed cooled
   on_bed_cooled: boolean;
@@ -3420,6 +3875,7 @@ export interface NotificationProvider {
   // First layer complete
   on_first_layer_complete: boolean;
   on_print_pause_upcoming: boolean;
+  on_print_paused: boolean;
   on_app_message: boolean;
   // Inventory stock alerts
   on_stock_reorder_alert: boolean;
@@ -3456,6 +3912,7 @@ export interface NotificationProviderCreate {
   enabled?: boolean;
   config: Record<string, unknown>;
   attach_photo?: boolean;
+  photo_skip_events?: NotificationPhotoEvent[];
   // Print lifecycle events
   on_print_start?: boolean;
   on_print_complete?: boolean;
@@ -3474,6 +3931,7 @@ export interface NotificationProviderCreate {
   // AMS environmental alarms (regular AMS)
   on_ams_humidity_high?: boolean;
   on_ams_temperature_high?: boolean;
+  on_ams_drying_complete?: boolean;
   on_ams_drying_suspended?: boolean;
   // AMS-HT environmental alarms
   on_ams_ht_humidity_high?: boolean;
@@ -3481,8 +3939,10 @@ export interface NotificationProviderCreate {
   // Build plate detection
   on_plate_not_empty?: boolean;
   on_plate_clear_required?: boolean;
+  on_plate_changer_empty?: boolean;
   // Post-print outcome confirmation (#1898)
   on_print_confirm_request?: boolean;
+  on_filament_out_of_stock?: boolean;
   telegram_verdict_mode?: TelegramVerdictMode;
   // Bed cooled
   on_bed_cooled?: boolean;
@@ -3491,6 +3951,7 @@ export interface NotificationProviderCreate {
   // First layer complete
   on_first_layer_complete?: boolean;
   on_print_pause_upcoming?: boolean;
+  on_print_paused?: boolean;
   on_app_message?: boolean;
   // Inventory stock alerts
   on_stock_reorder_alert?: boolean;
@@ -3520,6 +3981,7 @@ export interface NotificationProviderUpdate {
   enabled?: boolean;
   config?: Record<string, unknown>;
   attach_photo?: boolean;
+  photo_skip_events?: NotificationPhotoEvent[];
   // Print lifecycle events
   on_print_start?: boolean;
   on_print_complete?: boolean;
@@ -3538,6 +4000,7 @@ export interface NotificationProviderUpdate {
   // AMS environmental alarms (regular AMS)
   on_ams_humidity_high?: boolean;
   on_ams_temperature_high?: boolean;
+  on_ams_drying_complete?: boolean;
   on_ams_drying_suspended?: boolean;
   // AMS-HT environmental alarms
   on_ams_ht_humidity_high?: boolean;
@@ -3545,8 +4008,10 @@ export interface NotificationProviderUpdate {
   // Build plate detection
   on_plate_not_empty?: boolean;
   on_plate_clear_required?: boolean;
+  on_plate_changer_empty?: boolean;
   // Post-print outcome confirmation (#1898)
   on_print_confirm_request?: boolean;
+  on_filament_out_of_stock?: boolean;
   telegram_verdict_mode?: TelegramVerdictMode;
   // Bed cooled
   on_bed_cooled?: boolean;
@@ -3555,6 +4020,7 @@ export interface NotificationProviderUpdate {
   // First layer complete
   on_first_layer_complete?: boolean;
   on_print_pause_upcoming?: boolean;
+  on_print_paused?: boolean;
   on_app_message?: boolean;
   // Inventory stock alerts
   on_stock_reorder_alert?: boolean;
@@ -3745,6 +4211,8 @@ export interface LocalBackupStatus {
   last_backup_at: string | null;
   last_status: string | null;
   last_message: string | null;
+  /** Files the last backup could not copy; last_status is 'warning' then. */
+  last_missing_files: number;
   next_run: string | null;
   timezone: string;
 }
@@ -4076,6 +4544,8 @@ export type SpoolLabelTemplate =
   | 'ams_holder_75x55'
   | 'box_40x30'
   | 'box_62x29'
+  | 'dymo_11352'
+  | 'dymo_99012'
   | 'avery_5160'
   | 'avery_l7160';
 
@@ -4108,7 +4578,7 @@ export const DEFAULT_SPOOL_LABEL_FIELDS: SpoolLabelField[] = [
 
 // A sheet of identical labels in a grid, in millimetres (#3296). Mirror of
 // backend.app.schemas.label_template.SheetLayoutSpec.
-export type LabelPageSize = 'a4' | 'letter';
+export type LabelPageSize = 'a4' | 'letter' | '4x6';
 export interface LabelSheetLayout {
   page: LabelPageSize;
   label_w_mm: number;
@@ -4131,12 +4601,28 @@ export interface SavedLabelTemplate {
 }
 
 // A built-in template, or "custom" with the sheet itself in ``layout``.
-export type SpoolLabelRequestTemplate = SpoolLabelTemplate | 'custom';
+export type SpoolLabelRequestTemplate = SpoolLabelTemplate | 'custom' | 'roll';
+
+// Continuous label-printer tape cut to a length (#3612). Mirror of
+// backend RollSpec: length_mm is 20..200.
+export const ROLL_MIN_LENGTH_MM = 20;
+export const ROLL_MAX_LENGTH_MM = 200;
+export const DEFAULT_ROLL_LENGTH_MM = 40;
+// Caps the server puts on one print request: labels, and metres of tape as
+// labels x length. Mirror of backend MAX_PRINT_LABELS_PER_REQUEST and
+// MAX_PRINT_TAPE_MM.
+export const MAX_PRINT_LABELS_PER_REQUEST = 100;
+export const MAX_PRINT_TAPE_MM = 4000;
+export interface LabelRollSpec {
+  tape: string;
+  length_mm: number;
+}
 
 export interface PrintSpoolLabelsRequest {
   spool_ids: number[];
   template: SpoolLabelRequestTemplate;
   layout?: LabelSheetLayout;
+  roll?: LabelRollSpec;
   monochrome: boolean;
   starting_position: number;
   fields?: SpoolLabelField[];
@@ -4144,13 +4630,99 @@ export interface PrintSpoolLabelsRequest {
   dpi?: 203 | 300 | 600;
 }
 
+// Direct print: the download body without output format, resolution and
+// starting position (a roll has no sheet positions) (#3612).
+export type DirectPrintLabelsRequest = Omit<PrintSpoolLabelsRequest, 'format' | 'dpi' | 'starting_position'>;
+
+// A print request is accepted as a job (202) that the backend works off in
+// the background; GET /labels/print-jobs/{id} reports how far it is.
+export interface LabelPrintJobAccepted {
+  job_id: string;
+  total: number;
+}
+
+export type LabelPrintJobState = 'queued' | 'printing' | 'done' | 'failed';
+
+export interface LabelPrintJob {
+  job_id: string;
+  state: LabelPrintJobState;
+  printed: number;
+  total: number;
+  error: string | null;
+}
+
+export interface LabelPrinterTestRequest {
+  type: LabelPrinterType;
+  host: string;
+  model: LabelPrinterModel;
+  tape: LabelPrinterTape;
+}
+
+export interface LabelPrinterTestResult {
+  status: { media_width_mm: number | null; media_type: string | null; errors: string[] } | null;
+}
+
 export interface PreviewSpoolLabelRequest {
   spool_id: number;
   template: SpoolLabelRequestTemplate;
   layout?: LabelSheetLayout;
+  roll?: LabelRollSpec;
   monochrome: boolean;
   fields: SpoolLabelField[];
 }
+
+// Mirror of backend.app.services.project_label_renderer.ProjectLabelField, in
+// print order (#3655).
+export const PROJECT_LABEL_FIELDS = [
+  'parent',
+  'name',
+  'note',
+  'parts',
+  'due_date',
+  'printed',
+  'color',
+  'qr',
+  'quantity',
+  'project_id',
+] as const;
+export type ProjectLabelField = (typeof PROJECT_LABEL_FIELDS)[number];
+// Mirror of DEFAULT_PROJECT_LABEL_FIELDS: what a bag label needs.
+export const DEFAULT_PROJECT_LABEL_FIELDS: ProjectLabelField[] = [
+  'name',
+  'note',
+  'due_date',
+  'color',
+  'qr',
+  'quantity',
+];
+
+// One project label: the project, and what was typed for this bag.
+export interface ProjectLabelItem {
+  project_id: number;
+  quantity?: number | null;
+  note?: string | null;
+}
+
+interface ProjectLabelOptions {
+  template: SpoolLabelRequestTemplate;
+  layout?: LabelSheetLayout | null;
+  roll?: LabelRollSpec;
+  monochrome?: boolean;
+  fields?: ProjectLabelField[] | null;
+}
+
+export interface PrintProjectLabelsRequest extends ProjectLabelOptions {
+  items: ProjectLabelItem[];
+  starting_position?: number;
+  format?: 'pdf' | 'png';
+  dpi?: 203 | 300 | 600;
+}
+
+export type PreviewProjectLabelRequest = ProjectLabelItem & ProjectLabelOptions;
+
+// Direct print of project labels (#3612): the download body without output
+// format, resolution and starting position, like DirectPrintLabelsRequest.
+export type DirectPrintProjectLabelsRequest = Omit<PrintProjectLabelsRequest, 'format' | 'dpi' | 'starting_position'>;
 
 export interface InventorySpool {
   id: number;
@@ -4353,6 +4925,8 @@ export interface SpoolKProfile {
   extruder: number;
   nozzle_diameter: string;
   nozzle_type: string | null;
+  /** The rack hotend the profile is for (16 + rack position); null off a rack printer. */
+  nozzle_pos?: number | null;
   k_value: number;
   name: string | null;
   cali_idx: number | null;
@@ -4365,6 +4939,7 @@ export interface SpoolKProfileInput {
   extruder?: number;
   nozzle_diameter?: string;
   nozzle_type?: string | null;
+  nozzle_pos?: number | null;
   k_value: number;
   name?: string | null;
   cali_idx?: number | null;
@@ -4395,6 +4970,13 @@ export interface SpoolFilamentPresetInput {
   nozzle_diameter: string;
   slicer_filament: string | null;
   slicer_filament_name: string | null;
+}
+
+// The nozzle range a spool's slicer preset carries (#3769).
+export interface PresetNozzleRange {
+  nozzle_temp_min: number | null;
+  nozzle_temp_max: number | null;
+  source: 'local' | 'cloud' | 'system' | null;
 }
 
 export interface SpoolFilamentPreset extends SpoolFilamentPresetInput {
@@ -4496,6 +5078,7 @@ export interface SpoolAssignment {
   spool?: InventorySpool | null;
   configured: boolean;
   pending_config?: boolean;  // Slot was empty at assign time; will configure on insert
+  printer_offline?: boolean;  // Printer not connected; the slot is configured once it is back (#3771)
   created_at: string;
   ams_label?: string | null;  // User-defined friendly name for the AMS unit
   printer_model?: string | null;  // names a rack printer's external inputs "Ext-n" (utils/trayIds)
@@ -4570,12 +5153,16 @@ export interface UpdateStatus {
 }
 
 // Maintenance types
+// "hours" = print hours, "days" = calendar days, "prints" = number of prints,
+// "grams" = grams of filament printed (#3086).
+export type MaintenanceIntervalType = 'hours' | 'days' | 'prints' | 'grams';
+
 export interface MaintenanceType {
   id: number;
   name: string;
   description: string | null;
   default_interval_hours: number;
-  interval_type: 'hours' | 'days';  // "hours" = print hours, "days" = calendar days
+  interval_type: MaintenanceIntervalType;  // "hours" = print hours, "days" = calendar days
   icon: string | null;
   wiki_url: string | null;  // Documentation link
   is_system: boolean;
@@ -4586,7 +5173,7 @@ export interface MaintenanceTypeCreate {
   name: string;
   description?: string | null;
   default_interval_hours?: number;
-  interval_type?: 'hours' | 'days';
+  interval_type?: MaintenanceIntervalType;
   icon?: string | null;
   wiki_url?: string | null;
 }
@@ -4602,12 +5189,16 @@ export interface MaintenanceStatus {
   maintenance_type_wiki_url: string | null;  // Custom wiki URL from type
   enabled: boolean;
   interval_hours: number;  // For hours type: print hours; for days type: number of days
-  interval_type: 'hours' | 'days';
+  interval_type: MaintenanceIntervalType;
   current_hours: number;
   hours_since_maintenance: number;
   hours_until_due: number;
   days_since_maintenance: number | null;  // For days type
   days_until_due: number | null;  // For days type
+  // For the counted types (#3086): prints, or grams of filament, since the
+  // task was last done, and what is left of the interval.
+  count_since_maintenance?: number | null;
+  count_until_due?: number | null;
   is_due: boolean;
   is_warning: boolean;
   last_performed_at: string | null;
@@ -4814,7 +5405,7 @@ export type Permission =
   | 'system:read'
   | 'settings:read' | 'settings:update' | 'settings:backup' | 'settings:restore'
   | 'github:backup' | 'github:restore'
-  | 'cloud:auth' | 'orca_cloud:auth'
+  | 'cloud:auth' | 'orca_cloud:auth' | 'threedfp:auth'
   | 'makerworld:view' | 'makerworld:import'
   | 'manyfold:view' | 'manyfold:import'
   | 'api_keys:read' | 'api_keys:create' | 'api_keys:update' | 'api_keys:delete'
@@ -4823,10 +5414,33 @@ export type Permission =
   | 'pipelines:read' | 'pipelines:write' | 'pipelines:run'
   | 'websocket:connect';
 
+// Permissions the backend only honours for admins (#3729): the user and group
+// write routes also require admin status, since a non-admin holding them could
+// otherwise make themselves admin. Granting them to another group does nothing.
+export const ADMIN_ONLY_PERMISSIONS: ReadonlySet<Permission> = new Set<Permission>([
+  'users:create', 'users:update', 'users:delete',
+  'groups:create', 'groups:update', 'groups:delete',
+]);
+
 // Group types
 export interface GroupBrief {
   id: number;
   name: string;
+}
+
+/** One filament rule of a group (#3522): a material type or a slicer filament id */
+export interface FilamentRule {
+  match: 'material' | 'filament_id';
+  value: string;
+}
+
+export type FilamentRuleMode = 'allow' | 'block';
+
+/** One restricted group's filament rules, from /auth/me (#3522) */
+export interface FilamentPolicy {
+  group: string;
+  mode: FilamentRuleMode;
+  rules: FilamentRule[];
 }
 
 export interface Group {
@@ -4840,6 +5454,10 @@ export interface Group {
   printer_ids: number[];
   /** Matched against Printer.location, so printers added there later are included */
   locations: string[];
+  /** Members may only print with filaments these rules allow (#3522) */
+  restrict_filaments: boolean;
+  filament_rule_mode: FilamentRuleMode;
+  filament_rules: FilamentRule[];
   user_count: number;
   created_at: string;
   updated_at: string;
@@ -4856,6 +5474,9 @@ export interface GroupCreate {
   restrict_printers?: boolean;
   printer_ids?: number[];
   locations?: string[];
+  restrict_filaments?: boolean;
+  filament_rule_mode?: FilamentRuleMode;
+  filament_rules?: FilamentRule[];
 }
 
 export interface GroupUpdate {
@@ -4865,6 +5486,9 @@ export interface GroupUpdate {
   restrict_printers?: boolean;
   printer_ids?: number[];
   locations?: string[];
+  restrict_filaments?: boolean;
+  filament_rule_mode?: FilamentRuleMode;
+  filament_rules?: FilamentRule[];
 }
 
 export interface PermissionInfo {
@@ -4916,6 +5540,8 @@ export interface UserResponse {
   auth_source: string;  // "local" or "ldap"
   groups: GroupBrief[];
   permissions: Permission[];  // All permissions from groups
+  /** null: may print with every filament (#3522) */
+  filament_policies?: FilamentPolicy[] | null;
   created_at: string;
 }
 
@@ -5061,6 +5687,7 @@ export interface OIDCProvider {
   // #1589: when true, the LoginPage redirects unauthenticated visitors
   // straight to this provider on mount. At most one provider may carry this.
   is_autologin: boolean;
+  autologin_remember: boolean;  // #4082
   // #2593: defined by BAMBUDDY_OIDC_* and rewritten from the environment on
   // every boot. The API answers 409 to any write, so the settings UI must not
   // offer edit/delete controls that cannot succeed. Optional so a response
@@ -5085,6 +5712,7 @@ export interface OIDCProviderCreate {
   icon_url?: string | null;
   default_group_id?: number | null;
   is_autologin?: boolean;  // #1589
+  autologin_remember?: boolean;  // #4082
 }
 
 export interface OIDCLink {
@@ -5117,6 +5745,8 @@ export interface AdvancedAuthStatus {
   // #1589: when set, LoginPage redirects to this provider's authorize URL
   // on mount unless ?fallback=local is in the URL or the redirect times out.
   autologin_provider_id: number | null;
+  // #4082: an autologin sign-in is kept like a ticked Remember Me.
+  autologin_remember?: boolean;
 }
 
 export interface LDAPStatus {
@@ -5177,6 +5807,8 @@ export interface QueueHistoryFilters {
   printerId?: number | null;
   status?: string;
   location?: string;
+  /** Part of the job's own label (#3847). */
+  label?: string;
 }
 
 export interface QueueHistoryParams extends QueueHistoryFilters {
@@ -5199,6 +5831,7 @@ function queueHistorySearch(params: QueueHistoryParams): URLSearchParams {
   if (params.printerId) search.set('printer_id', String(params.printerId));
   if (params.status) search.set('status', params.status);
   if (params.location) search.set('location', params.location);
+  if (params.label) search.set('label', params.label);
   if (params.sortBy) search.set('sort_by', params.sortBy);
   if (params.reverse) search.set('reverse', 'true');
   if (params.limit !== undefined) search.set('limit', String(params.limit));
@@ -5224,6 +5857,20 @@ const slotPresetsBatch = batched(
 const amsLabelsBatch = batched(
   (id) => request<Record<number, string>>(`/printers/${id}/ams-labels`),
   async (ids) => byId(await request<Record<string, Record<number, string>>>(`/bulk/ams-labels?${idsParam(ids)}`)),
+);
+
+/** Name and link of one external spool input (#3874); either may be null. */
+export interface ExternalSlotSetting {
+  name: string | null;
+  link: string | null;
+}
+
+/** A printer's external slot settings keyed by global tray id (254/255, 247-253 on a rack printer). */
+export type ExternalSlotSettings = Record<number, ExternalSlotSetting>;
+
+const externalSlotsBatch = batched(
+  (id) => request<ExternalSlotSettings>(`/printers/${id}/external-slots`),
+  async (ids) => byId(await request<Record<string, ExternalSlotSettings>>(`/bulk/external-slots?${idsParam(ids)}`)),
 );
 
 type PrinterCardPlugs = { plug: SmartPlug | null; scripts: SmartPlug[] };
@@ -5577,6 +6224,8 @@ export const api = {
     if (location) params.set('location', location);
     return request<Array<{ type: string; color: string; tray_info_idx: string; tray_sub_brands: string; extruder_id: number | null }>>(`/printers/available-filaments?${params}`);
   },
+  // Built-in inventory grouped by type + colour (+ variant) for the override picker (#3590).
+  getInventoryFilaments: () => request<InventoryFilamentsResponse>('/printers/inventory-filaments'),
   getPrinterLocations: () => request<PrinterLocation[]>('/printer-locations/'),
   createPrinterLocation: (data: { name: string; icon?: string | null; color?: string | null }) =>
     request<PrinterLocation>('/printer-locations/', { method: 'POST', body: JSON.stringify(data) }),
@@ -5633,6 +6282,10 @@ export const api = {
     request<{ success: boolean; message: string }>(`/printers/${printerId}/clear-plate`, {
       method: 'POST',
     }),
+  refillPlates: (printerId: number) =>
+    request<Printer>(`/printers/${printerId}/refill-plates`, {
+      method: 'POST',
+    }),
 
   // Get current print user (for reprint tracking - Issue #206)
   getCurrentPrintUser: (printerId: number) =>
@@ -5680,6 +6333,11 @@ export const api = {
     request<ExternalChamberBinding>(`/ha-chamber-heaters/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteExternalChamberBinding: (id: number) =>
     request<{ message: string }>(`/ha-chamber-heaters/${id}`, { method: 'DELETE' }),
+  sendPandaBreathCommand: (printerId: number, command: PandaBreathCommand) =>
+    request<{ success: boolean }>(`/printers/${printerId}/panda-breath`, {
+      method: 'POST',
+      body: JSON.stringify(command),
+    }),
 
   setFanSpeed: (printerId: number, fan: 'part' | 'aux' | 'aux2' | 'chamber', speed: number) =>
     request<{ success: boolean; message: string }>(`/printers/${printerId}/fan-speed?fan=${fan}&speed=${speed}`, {
@@ -5730,6 +6388,8 @@ export const api = {
       `/printers/${printerId}/drying/start?ams_id=${amsId}&temp=${temp}&duration=${duration}&filament=${encodeURIComponent(filament)}&rotate_tray=${rotateTray}`,
       { method: 'POST' }
     ),
+  getDryingPlan: (printerId: number, amsId: number) =>
+    request<DryingPlan>(`/printers/${printerId}/ams/${amsId}/drying-plan`),
   stopDrying: (printerId: number, amsId: number) =>
     request<{ status: string; ams_id: number }>(
       `/printers/${printerId}/drying/stop?ams_id=${amsId}`,
@@ -5832,6 +6492,12 @@ export const api = {
       { method: 'POST' }
     ),
 
+  // H3C: unload every loaded AMS 3H slot in one command, as the touchscreen's Unload All (#3531).
+  unloadAllAms: (printerId: number) =>
+    request<{ success: boolean; message: string; count: number }>(`/printers/${printerId}/ams/unload-all`, {
+      method: 'POST',
+    }),
+
   // MQTT Debug Logging
   enableMQTTLogging: (printerId: number) =>
     request<{ logging_enabled: boolean }>(`/printers/${printerId}/logging/enable`, {
@@ -5885,8 +6551,11 @@ export const api = {
           used_grams: number;
           used_meters: number;
         }>;
+        mixed_filaments?: MixedFilament[];
       }>;
       is_multi_plate: boolean;
+      // The bed the file was prepared for (#3813); null when it does not say.
+      build_volume?: { x: number; y: number; z: number } | null;
     }>(`/printers/${printerId}/files/plates?path=${encodeURIComponent(path)}`),
   getPrinterFilePlateThumbnail: (printerId: number, plateIndex: number, path: string) =>
     withMediaToken(`${API_BASE}/printers/${printerId}/files/plate-thumbnail/${plateIndex}?path=${encodeURIComponent(path)}`),
@@ -6444,6 +7113,24 @@ export const api = {
     const safe = filename.replace(/[/\\?#]/g, '_');
     return `${API_BASE}/archives/${archiveId}/source-dl/${token}/${encodeURIComponent(safe.endsWith('.3mf') ? safe : safe + '.3mf')}`;
   },
+  attachPrintFile: async (archiveId: number, file: File): Promise<{ status: string; print_name: string | null; plate_id: number | null }> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const headers: Record<string, string> = {};
+    if (authToken) {
+      headers['Authorization'] = `Bearer ${authToken}`;
+    }
+    const response = await fetch(`${API_BASE}/archives/${archiveId}/print-file`, {
+      method: 'POST',
+      headers,
+      body: formData,
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.detail || `HTTP ${response.status}`);
+    }
+    return response.json();
+  },
   uploadSource3mf: async (archiveId: number, file: File): Promise<{ status: string; filename: string }> => {
     const formData = new FormData();
     formData.append('file', file);
@@ -6598,7 +7285,13 @@ export const api = {
         used_grams: number;
         used_meters: number;
         used_in_plate?: boolean;
+        /** Slicer filament preset id, e.g. GFG03; '' when the 3MF names none. */
+        tray_info_idx?: string;
       }>;
+      /** The plate's mixed filaments, never part of `filaments` (#3901). */
+      mixed_filaments?: MixedFilament[];
+      /** The project has a variable layer height profile (#3919). */
+      variable_layer_height?: boolean;
     }>(`/archives/${archiveId}/filament-requirements${qs.toString() ? `?${qs}` : ''}`);
   },
   uploadArchivesBulk: async (files: File[], printerId?: number): Promise<BulkUploadResult> => {
@@ -6715,7 +7408,8 @@ export const api = {
       body: JSON.stringify(data),
     }),
   getMQTTStatus: () => request<MQTTStatus>('/settings/mqtt/status'),
-  exportBackup: async (): Promise<{ blob: Blob; filename: string }> => {
+  getPandaBreathStatus: () => request<PandaBreathStatus>('/settings/panda-breath/status'),
+  exportBackup: async (): Promise<{ blob: Blob; filename: string; missingFiles: number }> => {
     // New simplified backup - complete database + all files
     const url = `${API_BASE}/settings/backup`;
     const headers: Record<string, string> = {};
@@ -6726,8 +7420,16 @@ export const api = {
 
     // Check for errors
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(errorText || `Backup failed with status ${response.status}`);
+      // {detail} from an HTTPException, {message} from the route's own 500.
+      // A 409 carries {code, message}: whether a backup or a restore is running.
+      const error = await response.json().catch(() => null);
+      const detail = error?.detail;
+      const structured = detail && typeof detail === 'object' ? (detail as { code?: string; message?: string }) : null;
+      throw new ApiError(
+        structured?.message || (typeof detail === 'string' ? detail : '') || error?.message || `Backup failed with status ${response.status}`,
+        response.status,
+        structured?.code ?? null,
+      );
     }
 
     // Get filename from Content-Disposition header
@@ -6739,7 +7441,9 @@ export const api = {
     }
 
     const blob = await response.blob();
-    return { blob, filename };
+    // Files that could not be copied; the ZIP is good but they aren't in it.
+    const missingFiles = Number(response.headers.get('X-Backup-Missing-Files')) || 0;
+    return { blob, filename, missingFiles };
   },
   importBackup: async (file: File) => {
     // New simplified restore - replaces database + all directories
@@ -6758,7 +7462,7 @@ export const api = {
     const data = (await response.json().catch(() => null)) as {
       success?: boolean;
       message?: string;
-      detail?: string;
+      detail?: string | { code?: string; message?: string };
     } | null;
     // A refused restore is an HTTPException, so the body is {detail}, not
     // {success, message}. Returning it unmapped made `success` undefined and
@@ -6766,11 +7470,18 @@ export const api = {
     // which is the one case where the reason matters most (e.g. a backup this
     // version cannot import names the columns and both versions).
     if (!response.ok) {
-      return { success: false, message: data?.detail ?? data?.message ?? '' };
+      // A 409 while a backup or a restore runs is {code, message}; `code` lets
+      // the caller say it in the user's language.
+      const detail = data?.detail;
+      if (detail && typeof detail === 'object') {
+        return { success: false, message: detail.message ?? '', code: detail.code ?? null };
+      }
+      return { success: false, message: detail ?? data?.message ?? '', code: null };
     }
     return (data ?? { success: false, message: '' }) as {
       success: boolean;
       message: string;
+      code?: string | null;
     };
   },
   checkFfmpeg: () =>
@@ -6818,6 +7529,23 @@ export const api = {
     request<OrcaProfileListResponse>('/orca-cloud/profiles'),
   orcaCloudGetProfile: (id: string) =>
     request<OrcaProfileDetail>(`/orca-cloud/profiles/${id}`),
+  threedfpDeviceStart: () =>
+    request<ThreeDfpDeviceStartResponse>('/threedfp/device/start', { method: 'POST' }),
+  threedfpDevicePoll: () =>
+    request<{ status: ThreeDfpDevicePollStatus; connected: boolean }>('/threedfp/device/poll', { method: 'POST' }),
+  threedfpStatus: () => request<ThreeDfpStatusResponse>('/threedfp/status'),
+  threedfpAccount: () => request<ThreeDfpAccount>('/threedfp/account'),
+  threedfpDisconnect: () => request<{ success: boolean }>('/threedfp/disconnect', { method: 'POST' }),
+  threedfpLookup: (query: string) =>
+    request<{ results: ThreeDfpFilament[] }>(`/threedfp/lookup?q=${encodeURIComponent(query)}`),
+  threedfpGetFilament: (id: number) => request<ThreeDfpFilament>(`/threedfp/filaments/${id}`),
+  getThreedfpSpoolLink: (inventory: ThreeDfpInventory, spoolId: number) =>
+    request<{ filament_id: number | null }>(`/threedfp/spool-links/${inventory}/${spoolId}`),
+  setThreedfpSpoolLink: (inventory: ThreeDfpInventory, spoolId: number, filamentId: number | null) =>
+    request<{ filament_id: number | null }>(`/threedfp/spool-links/${inventory}/${spoolId}`, {
+      method: 'PUT',
+      body: JSON.stringify({ filament_id: filamentId }),
+    }),
   getCloudSettings: (version = '02.04.00.70') =>
     request<SlicerSettingsResponse>(`/cloud/settings?version=${version}`),
   getBuiltinFilaments: () =>
@@ -7019,6 +7747,7 @@ export const api = {
     if (targetModel) params.set('target_model', targetModel);
     return request<PrintQueueItem[]>(`/queue/?${params}`);
   },
+  getQueueTodo: () => request<QueueTodo>('/queue/todo'),
   // History (completed / failed / skipped / cancelled), one page at a time.
   getQueueHistory: (params: QueueHistoryParams) =>
     request<QueueHistoryPage>(`/queue/history?${queueHistorySearch(params)}`),
@@ -7053,6 +7782,9 @@ export const api = {
     request<{ message: string }>(`/queue/${id}/cancel`, { method: 'POST' }),
   stopQueueItem: (id: number) =>
     request<{ message: string }>(`/queue/${id}/stop`, { method: 'POST' }),
+  /** End a job's preheat or heat soak and send it now (#3839). 409 when it is not heating. */
+  startQueueItemNow: (id: number) =>
+    request<{ message: string }>(`/queue/${id}/start-now`, { method: 'POST' }),
   /**
    * Start a staged queue item. The backend re-checks live filament deficit
    * for the assigned spool and, when short, returns 409 with a structured
@@ -7081,6 +7813,11 @@ export const api = {
       `/queue/printer/${printerId}/resume`,
       { method: 'POST' },
     ),
+  duplicateQueueItems: (itemIds: number[]) =>
+    request<PrintQueueDuplicateResponse>('/queue/duplicate', {
+      method: 'POST',
+      body: JSON.stringify({ item_ids: itemIds }),
+    }),
   bulkUpdateQueue: (data: PrintQueueBulkUpdate) =>
     request<PrintQueueBulkUpdateResponse>('/queue/bulk', {
       method: 'PATCH',
@@ -7238,6 +7975,14 @@ export const api = {
       method: 'DELETE',
     }),
 
+  // External spool inputs: display name + link (#3874)
+  getExternalSlots: (printerId: number) => externalSlotsBatch(printerId),
+  saveExternalSlot: (printerId: number, trayId: number, setting: ExternalSlotSetting) =>
+    request<ExternalSlotSetting>(`/printers/${printerId}/external-slots/${trayId}`, {
+      method: 'PUT',
+      body: JSON.stringify(setting),
+    }),
+
   configureAmsSlot: (
     printerId: number,
     amsId: number,
@@ -7250,6 +7995,9 @@ export const api = {
       nozzle_temp_min: number;
       nozzle_temp_max: number;
       cali_idx: number;
+      // "No K profile" picked by the user: also removes the profile stored
+      // on the slot's spool for this nozzle (#3857).
+      clear_k_profile?: boolean;
       nozzle_diameter: string;
       setting_id?: string;
       kprofile_filament_id?: string;
@@ -7284,6 +8032,9 @@ export const api = {
     }
     if (config.orca_profile_id) {
       params.set('orca_profile_id', config.orca_profile_id);
+    }
+    if (config.clear_k_profile) {
+      params.set('clear_k_profile', 'true');
     }
     return request<{
       success: boolean;
@@ -7435,7 +8186,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  createSpoolFromSlot: (data: { printer_id: number; ams_id: number; tray_id: number }) =>
+  createSpoolFromSlot: (data: { printer_id: number; ams_id: number; tray_id: number; tag_uid?: string; tray_uuid?: string }) =>
     request<InventorySpool>(`/inventory/spools/from-slot`, {
       method: 'POST',
       body: JSON.stringify(data),
@@ -7546,6 +8297,13 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(presets),
     }),
+  /**
+   * The nozzle temperature range the slicer preset `slicerFilament` names carries (#3769),
+   * resolved for the signed-in user. All fields are null when the preset is unknown, has no
+   * range or cannot be looked up; nothing is stored.
+   */
+  getPresetNozzleRange: (slicerFilament: string) =>
+    request<PresetNozzleRange>(`/inventory/preset-nozzle-range?${new URLSearchParams({ slicer_filament: slicerFilament })}`),
   getProfileDefaults: () => request<ProfileDefault[]>('/inventory/profile-defaults'),
   resolveProfileDefault: (key: ProfileDefaultKey) => {
     const params = new URLSearchParams({
@@ -7589,10 +8347,29 @@ export const api = {
     postForBlob('/inventory/labels', data),
   printSpoolmanSpoolLabels: (data: PrintSpoolLabelsRequest): Promise<Blob> =>
     postForBlob('/spoolman/labels', data),
+  // Send labels straight to the configured label printer (#3612): spool
+  // labels of either inventory, or project labels (#3655).
+  printLabelsToPrinter: (
+    source: 'inventory' | 'spoolman' | 'projects',
+    data: DirectPrintLabelsRequest | DirectPrintProjectLabelsRequest,
+  ) =>
+    request<LabelPrintJobAccepted>(`/${source}/labels/print`, { method: 'POST', body: JSON.stringify(data) }),
+  getLabelPrintJob: (jobId: string) =>
+    request<LabelPrintJob>(`/labels/print-jobs/${encodeURIComponent(jobId)}`),
+  testLabelPrinter: (data?: LabelPrinterTestRequest) =>
+    request<LabelPrinterTestResult>('/settings/label-printer/test', {
+      method: 'POST',
+      ...(data ? { body: JSON.stringify(data) } : {}),
+    }),
   previewSpoolLabel: (data: PreviewSpoolLabelRequest, signal?: AbortSignal): Promise<Blob> =>
     postForBlob('/inventory/labels/preview', data, signal),
   previewSpoolmanSpoolLabel: (data: PreviewSpoolLabelRequest, signal?: AbortSignal): Promise<Blob> =>
     postForBlob('/spoolman/labels/preview', data, signal),
+  // Project labels for the bag or box of a project's parts (#3655).
+  printProjectLabels: (data: PrintProjectLabelsRequest): Promise<Blob> =>
+    postForBlob('/projects/labels', data),
+  previewProjectLabel: (data: PreviewProjectLabelRequest, signal?: AbortSignal): Promise<Blob> =>
+    postForBlob('/projects/labels/preview', data, signal),
   getLabelTemplates: () => request<SavedLabelTemplate[]>('/label-templates'),
   createLabelTemplate: (data: { name: string; layout: LabelSheetLayout }) =>
     request<SavedLabelTemplate>('/label-templates', { method: 'POST', body: JSON.stringify(data) }),
@@ -7691,7 +8468,19 @@ export const api = {
     request<{ status: string }>('/inventory/colors/reset', { method: 'POST' }),
   searchColors: (manufacturer?: string, material?: string) =>
     request<ColorCatalogEntry[]>(`/inventory/colors/search?${manufacturer ? `manufacturer=${encodeURIComponent(manufacturer)}` : ''}${manufacturer && material ? '&' : ''}${material ? `material=${encodeURIComponent(material)}` : ''}`),
-  linkTagToSpool: (spoolId: number, data: { tag_uid?: string; tray_uuid?: string; tag_type?: string; data_origin?: string }) =>
+  // move: take the tag from the spool that has it instead of a 409. A slot:
+  // also assign the spool there, as an RFID match does (#3658).
+  linkTagToSpool: (spoolId: number, data: {
+    tag_uid?: string;
+    tray_uuid?: string;
+    tag_type?: string;
+    data_origin?: string;
+    move?: boolean;
+    source_spool_id?: number;
+    printer_id?: number;
+    ams_id?: number;
+    tray_id?: number;
+  }) =>
     request<InventorySpool>(`/inventory/spools/${spoolId}/link-tag`, {
       method: 'PATCH',
       body: JSON.stringify(data),
@@ -7817,8 +8606,10 @@ export const api = {
       body: JSON.stringify({ weight_grams: weightGrams }),
     }),
   // move: as assignSpool's (#1574).
+  // The spool, plus whether its slot was configured; an offline printer's is
+  // configured once it is back (#3771).
   assignSpoolmanSlot: (data: { spoolman_spool_id: number; printer_id: number; ams_id: number; tray_id: number; move?: boolean }) =>
-    request<InventorySpool>('/spoolman/inventory/slot-assignments', {
+    request<InventorySpool & { configured?: boolean; pending_config?: boolean; printer_offline?: boolean }>('/spoolman/inventory/slot-assignments', {
       method: 'POST',
       body: JSON.stringify(data),
     }),
@@ -7882,7 +8673,7 @@ export const api = {
   restoreDefaultMaintenanceTypes: () =>
     request<{ restored: number }>(`/maintenance/types/restore-defaults`, { method: 'POST' }),
   getMaintenanceOverview: () => request<PrinterMaintenanceOverview[]>('/maintenance/overview'),
-  updateMaintenanceItem: (itemId: number, data: { custom_interval_hours?: number | null; custom_interval_type?: 'hours' | 'days' | null; enabled?: boolean }) =>
+  updateMaintenanceItem: (itemId: number, data: { custom_interval_hours?: number | null; custom_interval_type?: MaintenanceIntervalType | null; enabled?: boolean }) =>
     request<MaintenanceStatus>(`/maintenance/items/${itemId}`, {
       method: 'PATCH',
       body: JSON.stringify(data),
@@ -8138,7 +8929,7 @@ export const api = {
     request<{ message: string }>(`/projects/${id}`, { method: 'DELETE' }),
   getProjectArchives: (id: number, limit = 100, offset = 0) =>
     request<Archive[]>(`/projects/${id}/archives?limit=${limit}&offset=${offset}`),
-  // Completed-run counts per library file (#1897); files with 0 runs are omitted
+  // Per-file print status (#1897); files with every counter at 0 are omitted
   getProjectFileProgress: (id: number) =>
     request<ProjectFileProgress[]>(`/projects/${id}/file-progress`),
   addArchivesToProject: (projectId: number, archiveIds: number[]) =>
@@ -8339,6 +9130,7 @@ export const api = {
     scope?: 'internal' | 'external',
     recursive = false,
     tagIds: number[] = [],
+    withVariantMembers = false,
   ) => {
     const params = new URLSearchParams();
     if (folderId !== undefined && folderId !== null) {
@@ -8361,6 +9153,9 @@ export const api = {
     for (const tagId of tagIds) {
       params.append('tag_ids', String(tagId));
     }
+    // Also list the members of the groups in the result that sit in other
+    // folders or outside the filter, flagged `variant_elsewhere` (#3628).
+    if (withVariantMembers) params.set('with_variant_members', 'true');
     return request<LibraryFileListItem[]>(`/library/files?${params}`);
   },
   getLibraryFolderReadme: (folderId: number) =>
@@ -8406,18 +9201,25 @@ export const api = {
     }),
   getVariantGroup: (groupId: number) =>
     request<VariantGroup>(`/library/variant-groups/${groupId}`),
+  // Ungroup: the files themselves are kept.
+  deleteVariantGroup: (groupId: number) =>
+    request<void>(`/library/variant-groups/${groupId}`, { method: 'DELETE' }),
+  removeVariantGroupMember: (groupId: number, fileId: number) =>
+    request<void>(`/library/variant-groups/${groupId}/members/${fileId}`, { method: 'DELETE' }),
 
   getLibraryFile: (id: number) => request<LibraryFile>(`/library/files/${id}`),
   uploadLibraryFile: async (
     file: File,
     folderId?: number | null,
-    generateStlThumbnails: boolean = true
+    generateStlThumbnails: boolean = true,
+    clearsPlate: boolean = false
   ): Promise<LibraryFileUploadResponse> => {
     const formData = new FormData();
     formData.append('file', file);
     const params = new URLSearchParams();
     if (folderId) params.set('folder_id', String(folderId));
     params.set('generate_stl_thumbnails', String(generateStlThumbnails));
+    if (clearsPlate) params.set('clears_plate', 'true');
     const headers: Record<string, string> = {};
     if (authToken) {
       headers['Authorization'] = `Bearer ${authToken}`;
@@ -8438,7 +9240,8 @@ export const api = {
     folderId?: number | null,
     preserveStructure: boolean = true,
     createFolderFromZip: boolean = false,
-    generateStlThumbnails: boolean = true
+    generateStlThumbnails: boolean = true,
+    clearsPlate: boolean = false
   ): Promise<ZipExtractResponse> => {
     const formData = new FormData();
     formData.append('file', file);
@@ -8447,6 +9250,7 @@ export const api = {
     params.set('preserve_structure', String(preserveStructure));
     params.set('create_folder_from_zip', String(createFolderFromZip));
     params.set('generate_stl_thumbnails', String(generateStlThumbnails));
+    if (clearsPlate) params.set('clears_plate', 'true');
     const headers: Record<string, string> = {};
     if (authToken) {
       headers['Authorization'] = `Bearer ${authToken}`;
@@ -8497,8 +9301,8 @@ export const api = {
   getLibraryFileDownloadUrl: (id: number) => `${API_BASE}/library/files/${id}/download`,
   createLibrarySlicerToken: (fileId: number) =>
     request<{ token: string }>(`/library/files/${fileId}/slicer-token`, { method: 'POST' }),
-  getLibrarySlicerDownloadUrl: (fileId: number, token: string, filename: string) =>
-    `${API_BASE}/library/files/${fileId}/dl/${token}/${encodeURIComponent(buildSlicerUrlFilename(filename))}`,
+  getLibrarySlicerDownloadUrl: (fileId: number, token: string, filename: string, fileType?: string | null) =>
+    `${API_BASE}/library/files/${fileId}/dl/${token}/${encodeURIComponent(buildSlicerUrlFilename(filename, fileType))}`,
   downloadLibraryFile: async (id: number, filename?: string): Promise<void> => {
     const headers: Record<string, string> = {};
     if (authToken) {
@@ -8623,7 +9427,13 @@ export const api = {
         used_grams: number;
         used_meters: number;
         used_in_plate?: boolean;
+        /** Slicer filament preset id, e.g. GFG03; '' when the 3MF names none. */
+        tray_info_idx?: string;
       }>;
+      /** The plate's mixed filaments, never part of `filaments` (#3901). */
+      mixed_filaments?: MixedFilament[];
+      /** The project has a variable layer height profile (#3919). */
+      variable_layer_height?: boolean;
     }>(`/library/files/${fileId}/filament-requirements${qs.toString() ? `?${qs}` : ''}`);
   },
 
@@ -8699,7 +9509,7 @@ export const api = {
     request<LocalBackupStatus>('/local-backup/status'),
 
   triggerLocalBackup: () =>
-    request<{ success: boolean; message: string; filename?: string }>('/local-backup/run', { method: 'POST' }),
+    request<{ success: boolean; message: string; filename?: string; missing_files?: number }>('/local-backup/run', { method: 'POST' }),
 
   checkLocalBackupPath: () =>
     request<LocalBackupPathCheck>('/local-backup/path-check'),
@@ -8765,6 +9575,12 @@ export const api = {
     }),
   getSliceJob: (jobId: number) =>
     request<SliceJobState>(`/slice-jobs/${jobId}`),
+  // Actual slicer output 3MF, held only in memory. These are previews, not
+  // background slice jobs and never create a file or archive in Bambuddy.
+  previewLibraryGeometry: (fileId: number, body: SliceRequest, signal?: AbortSignal) =>
+    postForBlob(`/library/files/${fileId}/geometry-preview`, body, signal),
+  previewArchiveGeometry: (archiveId: number, body: SliceRequest, signal?: AbortSignal) =>
+    postForBlob(`/archives/${archiveId}/geometry-preview`, body, signal),
 
   // Unified slicer-preset listing — cloud + local + standard, deduped by name.
   // Used by the SliceModal; see UnifiedPresetsResponse for the shape and
@@ -9130,6 +9946,8 @@ export interface LibraryFileDuplicate {
 
 export interface LibraryFile {
   id: number;
+  // The file ends with a plate change or push-off (#3576)
+  clears_plate: boolean;
   folder_id: number | null;
   folder_name: string | null;
   project_id: number | null;
@@ -9171,6 +9989,7 @@ export interface LibraryTagSummary {
 
 export interface LibraryFileListItem {
   id: number;
+  clears_plate: boolean;
   folder_id: number | null;
   is_external: boolean;
   filename: string;
@@ -9200,6 +10019,16 @@ export interface LibraryFileListItem {
   // matching rows on screen. 0 when the file is not grouped.
   variant_group_id?: number | null;
   variant_count?: number;
+  // Only with `with_variant_members=true` (#3628): the group's name and this
+  // file's place in it, whether the caller may change the group (ungroup it,
+  // take a version out; false when the server would refuse), whether the file
+  // was appended from outside the listing's folder or filter, and the folder
+  // it sits in then.
+  variant_group_name?: string | null;
+  variant_position?: number | null;
+  variant_group_editable?: boolean | null;
+  variant_elsewhere?: boolean;
+  folder_name?: string | null;
   // Metadata indicators (#3077). Optional for the same reason as `tags`: older
   // mocks construct list items without them. Read sites default to falsy.
   external_url?: string | null;
@@ -9213,6 +10042,8 @@ export interface VariantGroupMember {
   filename: string;
   target_model: string;
   position: number;
+  // The member file clears its own plate (#3576)
+  clears_plate: boolean;
 }
 
 export interface VariantGroup {
@@ -9243,6 +10074,7 @@ export interface LibraryFileUpdate {
   project_id?: number | null;
   notes?: string | null;
   external_url?: string | null;
+  clears_plate?: boolean;
 }
 
 // Library trash (#1008)
@@ -9285,6 +10117,8 @@ export interface ArchivePurgePreview {
   total_bytes: number;
   sample_filenames: string[];
   older_than_days: number;
+  /** Favourites past the cutoff, which the purge keeps (#3700). */
+  favorites_kept: number;
 }
 
 export interface ArchiveMergeMember {
@@ -9433,7 +10267,8 @@ export const discoveryApi = {
 // `immediate` (→ archive) and `print_queue` (→ queue) names are still
 // accepted by the backend so older API clients keep working, but new code
 // should send the canonical names.
-export type VirtualPrinterMode = 'archive' | 'review' | 'queue' | 'proxy' | 'immediate' | 'print_queue';
+// 'archive' and 'immediate' are older names of 'library', 'print_queue' of 'queue'.
+export type VirtualPrinterMode = 'library' | 'review' | 'queue' | 'proxy' | 'archive' | 'immediate' | 'print_queue';
 
 export interface VirtualPrinterProxyStatus {
   running: boolean;
@@ -9518,6 +10353,10 @@ export interface VirtualPrinterConfig {
   access_code_set: boolean;
   serial: string;
   target_printer_id: number | null;
+  // File Manager folder uploads land in; null = the shared "Virtual Printer" folder.
+  library_folder_id: number | null;
+  // Queue mode: remove the file from the File Manager once its print starts.
+  queue_remove_after_print: boolean;
   auto_dispatch: boolean;
   queue_force_color_match: boolean;
   save_ams_mapping: boolean;
@@ -9532,6 +10371,8 @@ export interface VirtualPrinterConfig {
 export interface VirtualPrinterListResponse {
   printers: VirtualPrinterConfig[];
   models: Record<string, string>;
+  // Serial family (first 3 characters) per model code: tells apart codes of one name (H2C: O1C 094, O1C2 31B).
+  model_serial_prefixes?: Record<string, string>;
 }
 
 export const multiVirtualPrinterApi = {
@@ -9564,7 +10405,11 @@ export const multiVirtualPrinterApi = {
     mode?: string;
     model?: string;
     access_code?: string;
-    target_printer_id?: number;
+    // null clears the target (a queue VP then sends to any printer of its model).
+    target_printer_id?: number | null;
+    // null: back to the shared "Virtual Printer" folder.
+    library_folder_id?: number | null;
+    queue_remove_after_print?: boolean;
     auto_dispatch?: boolean;
     queue_force_color_match?: boolean;
     save_ams_mapping?: boolean;
@@ -9589,9 +10434,40 @@ export const multiVirtualPrinterApi = {
   getCaCertificate: () =>
     request<VPCaCertificate>('/virtual-printers/ca-certificate'),
 
+  // The signed-in user's personal access code (#1430); renewing replaces it.
+  getMyAccessCode: () => request<{ code: string }>('/virtual-printers/my-access-code'),
+  renewMyAccessCode: () => request<{ code: string }>('/virtual-printers/my-access-code', { method: 'POST' }),
+
+  // What the signed-in user enters in their slicer (#3602).
+  getConnectInfo: () => request<VPConnectInfo>('/virtual-printers/connect-info'),
+
+  // A script that adds the CA to Bambu Studio and OrcaSlicer, with the CA
+  // written into it: 'windows' (.cmd) or 'unix' (.sh, Linux and macOS).
+  getCaCertificateInstaller: (platform: 'windows' | 'unix') =>
+    request<{ filename: string; content: string }>(`/virtual-printers/ca-certificate/installer/${platform}`),
+
   diagnose: (id: number) =>
     request<VPDiagnosticResult>(`/virtual-printers/${id}/diagnostic`),
 };
+
+/** A virtual printer the signed-in user may send to with their personal code (#3602). */
+export interface VPConnectPrinter {
+  id: number;
+  name: string;
+  mode: 'library' | 'review' | 'queue';
+  model: string;
+  model_name: string;
+  serial: string;
+  address: string;
+  target_printer_name: string | null;
+  running: boolean;
+}
+
+export interface VPConnectInfo {
+  auth_enabled: boolean;
+  instructions: string;
+  printers: VPConnectPrinter[];
+}
 
 /** The shared CA certificate every virtual printer presents — imported once
  *  into the slicer's trust store. Only the public certificate is returned. */
@@ -9613,7 +10489,9 @@ export interface VPDiagnosticCheck {
     | 'port_ftps'
     | 'port_mqtt'
     | 'port_bind'
-    | 'certificate';
+    | 'privileged_ports'
+    | 'certificate'
+    | 'slicer_trust';
   status: VPDiagnosticStatus;
   params: Record<string, string | number>;
 }
@@ -9643,8 +10521,9 @@ export const pendingUploadsApi = {
 
   get: (id: number) => request<PendingUpload>(`/pending-uploads/${id}`),
 
+  // Approve: the file goes to its virtual printer's File Manager folder.
   archive: (id: number, data?: { tags?: string; notes?: string; project_id?: number }) =>
-    request<{ id: number; print_name: string; filename: string }>(`/pending-uploads/${id}/archive`, {
+    request<{ id: number; filename: string; folder_id: number | null }>(`/pending-uploads/${id}/archive`, {
       method: 'POST',
       body: JSON.stringify(data || {}),
     }),
@@ -9653,7 +10532,7 @@ export const pendingUploadsApi = {
     request<{ success: boolean }>(`/pending-uploads/${id}`, { method: 'DELETE' }),
 
   archiveAll: () =>
-    request<{ archived: number; failed: number }>('/pending-uploads/archive-all', { method: 'POST' }),
+    request<{ stored: number; failed: number }>('/pending-uploads/archive-all', { method: 'POST' }),
 
   discardAll: () =>
     request<{ discarded: number }>('/pending-uploads/discard-all', { method: 'DELETE' }),
@@ -9891,7 +10770,7 @@ export const spoolbuddyApi = {
     request<{ public_key: string }>('/spoolbuddy/ssh/public-key'),
 
   writeTag: (deviceId: string, spoolId: number) =>
-    request<{ status: string; warnings?: string[] }>('/spoolbuddy/nfc/write-tag', {
+    request<{ status: string; expires_in?: number; warnings?: string[] }>('/spoolbuddy/nfc/write-tag', {
       method: 'POST',
       body: JSON.stringify({ device_id: deviceId, spool_id: spoolId }),
     }),

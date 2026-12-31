@@ -25,6 +25,22 @@ class ProviderType(StrEnum):
     NOTIFY = "notify"
 
 
+# The events that can carry a camera snapshot, i.e. those the sender passes
+# image_data for. A provider can skip the photo on any of them (#2877).
+PhotoEvent = Literal[
+    "print_start",
+    "print_complete",
+    "print_failed",
+    "print_stopped",
+    "print_progress",
+    "first_layer_complete",
+    "printer_error",
+    "ai_failure_detection",
+    "plate_not_empty",
+    "print_confirm_request",
+]
+
+
 class NotificationProviderBase(BaseModel):
     """Base schema for notification providers."""
 
@@ -34,6 +50,10 @@ class NotificationProviderBase(BaseModel):
     config: dict[str, Any] = Field(..., description="Provider-specific configuration")
     attach_photo: bool = Field(
         default=True, description="Attach a camera snapshot to this provider's notifications when one is available"
+    )
+    photo_skip_events: list[PhotoEvent] = Field(
+        default_factory=list,
+        description="Events sent without the camera snapshot although attach_photo is on",
     )
 
     # Event triggers - print lifecycle
@@ -62,6 +82,9 @@ class NotificationProviderBase(BaseModel):
     # Event triggers - AMS environmental alarms (regular AMS)
     on_ams_humidity_high: bool = Field(default=False, description="Notify when AMS humidity exceeds threshold")
     on_ams_temperature_high: bool = Field(default=False, description="Notify when AMS temperature exceeds threshold")
+    on_ams_drying_complete: bool = Field(
+        default=False, description="Notify when an AMS drying cycle runs to completion"
+    )
     on_ams_drying_suspended: bool = Field(
         default=True, description="Notify when automatic drying gives up on an AMS unit"
     )
@@ -88,6 +111,9 @@ class NotificationProviderBase(BaseModel):
     on_plate_clear_required: bool = Field(
         default=False, description="Notify when a finished print is waiting for plate-clear confirmation"
     )
+    on_plate_changer_empty: bool = Field(
+        default=True, description="Notify when a printer's plate changer has used its last plate"
+    )
 
     # Event triggers - Post-print outcome confirmation (#1898)
     on_print_confirm_request: bool = Field(
@@ -108,6 +134,10 @@ class NotificationProviderBase(BaseModel):
 
     # Event triggers - A slicer pause coming up (#2984)
     on_print_pause_upcoming: bool = Field(default=False, description="Notify before a pause in the print")
+    # Event triggers - The print paused on purpose (#2986)
+    on_print_paused: bool = Field(
+        default=False, description="Notify when the print pauses for a pause in the file or by the user"
+    )
 
     # Messages from connected apps (POST /notifications/app-message)
     on_app_message: bool = Field(default=False, description="Deliver messages other applications send")
@@ -133,6 +163,10 @@ class NotificationProviderBase(BaseModel):
     on_queue_job_skipped: bool = Field(default=True, description="Notify when job is skipped")
     on_queue_job_failed: bool = Field(default=True, description="Notify when job fails to start")
     on_queue_completed: bool = Field(default=False, description="Notify when all queue jobs finish")
+    on_filament_out_of_stock: bool = Field(
+        default=False,
+        description="Notify when a queued job waits for a filament with none left in the inventory",
+    )
 
     # Quiet hours
     quiet_hours_enabled: bool = Field(default=False, description="Enable quiet hours")
@@ -179,6 +213,7 @@ class NotificationProviderUpdate(IgnoresNullForRequiredColumns):
     enabled: bool | None = None
     config: dict[str, Any] | None = None
     attach_photo: bool | None = None
+    photo_skip_events: list[PhotoEvent] | None = None
 
     # Event triggers - print lifecycle
     on_print_start: bool | None = None
@@ -200,6 +235,7 @@ class NotificationProviderUpdate(IgnoresNullForRequiredColumns):
     # Event triggers - AMS environmental alarms (regular AMS)
     on_ams_humidity_high: bool | None = None
     on_ams_temperature_high: bool | None = None
+    on_ams_drying_complete: bool | None = None
     on_ams_drying_suspended: bool | None = None
 
     # Event triggers - AMS-HT environmental alarms
@@ -215,6 +251,7 @@ class NotificationProviderUpdate(IgnoresNullForRequiredColumns):
     # Event triggers - Build plate detection
     on_plate_not_empty: bool | None = None
     on_plate_clear_required: bool | None = None
+    on_plate_changer_empty: bool | None = None
 
     # Event triggers - Post-print outcome confirmation (#1898)
     on_print_confirm_request: bool | None = None
@@ -228,6 +265,7 @@ class NotificationProviderUpdate(IgnoresNullForRequiredColumns):
 
     # Event triggers - A slicer pause coming up
     on_print_pause_upcoming: bool | None = None
+    on_print_paused: bool | None = None
 
     # Messages from connected apps
     on_app_message: bool | None = None
@@ -244,6 +282,7 @@ class NotificationProviderUpdate(IgnoresNullForRequiredColumns):
     on_queue_job_skipped: bool | None = None
     on_queue_job_failed: bool | None = None
     on_queue_completed: bool | None = None
+    on_filament_out_of_stock: bool | None = None
 
     # Quiet hours
     quiet_hours_enabled: bool | None = None

@@ -125,6 +125,20 @@ class TestInternalInventory:
         assert archive.cost == 34.00
 
     @pytest.mark.asyncio
+    async def test_a_free_spool_prices_the_card_at_zero(
+        self, db_session, printer_factory, archive_factory, three_mf, ws
+    ):
+        """A spool priced 0 is free filament, not a missing price (#4011)."""
+        printer, archive = await _setup(db_session, printer_factory, archive_factory, grams=10.0)
+        await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=0.0)
+        three_mf.append({"slot_id": 1, "used_g": 10.0})
+
+        await estimate_archive_cost_at_start(db_session, printer.id, archive.id, _printer_manager(), ams_mapping=[0])
+
+        await db_session.refresh(archive)
+        assert archive.cost == 0.0
+
+    @pytest.mark.asyncio
     async def test_queue_item_mapping_is_used(self, db_session, printer_factory, archive_factory, three_mf, ws):
         from backend.app.models.print_queue import PrintQueueItem
 
@@ -408,7 +422,7 @@ class TestCompletionStopsTheEstimate:
         ):
             task = archive_cost_estimate.schedule_archive_cost_estimate(3, 42, "pm")
             await asyncio.sleep(0)
-            await archive_cost_estimate.settle_archive_cost_estimate(42)
+            await archive_cost_estimate.settle_archive_cost_estimate(3, 42)
             blocked.set()
             await asyncio.sleep(0)
 
@@ -417,4 +431,4 @@ class TestCompletionStopsTheEstimate:
 
     @pytest.mark.asyncio
     async def test_settling_with_nothing_running_is_harmless(self):
-        await archive_cost_estimate.settle_archive_cost_estimate(9999)
+        await archive_cost_estimate.settle_archive_cost_estimate(3, 9999)

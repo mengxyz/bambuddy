@@ -52,7 +52,8 @@ class PrintLogEntry(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime)
     duration_seconds: Mapped[int | None] = mapped_column(Integer)
     filament_type: Mapped[str | None] = mapped_column(String(50))
-    filament_color: Mapped[str | None] = mapped_column(String(50))
+    # As long as the archive's, whose list every run copies (#3972).
+    filament_color: Mapped[str | None] = mapped_column(String(200))
     filament_used_grams: Mapped[float | None] = mapped_column(Float)
     cost: Mapped[float | None] = mapped_column(Float)
     energy_kwh: Mapped[float | None] = mapped_column(Float)
@@ -94,12 +95,26 @@ class PrintLogEntry(Base):
     timelapse_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     timelapse_baseline: Mapped[list | None] = mapped_column(JSON, nullable=True)
     timelapse_baseline_unread: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    timelapse_baseline_sizes: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     bambuddy_forced_timelapse: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Ended by a stop that could not reach the printer: logged without word
     # from it. The printer's real end, if it still comes, replaces it.
     ended_offline: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    # What this run was expected to cost when it started: its plate's planned
+    # grams at the spools mapped for it (#3580). Billing charges the run from
+    # it, so a reprint is charged at its own spools and not at the first run's
+    # cost the archive keeps (#1378). NULL when the start could not price it.
+    planned_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # The grams ``planned_cost`` was priced for: a run that did not finish is
+    # charged its share of these, of that cost. Written with it.
+    planned_grams: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # The run's wallet charge, kept while it waits for the run's energy
+    # (#3581): what the charge is made from, as JSON. Written when the print
+    # ends, cleared with the charge. One still here at startup is of a charge
+    # a restart interrupted, and is written then. NULL otherwise.
+    pending_charge: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
 @event.listens_for(Session, "do_orm_execute")

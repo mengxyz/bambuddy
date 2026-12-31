@@ -1198,6 +1198,14 @@ class BambuFTPClient:
             with open(local_path, "rb") as f:
                 logger.debug("FTP STOR command starting for %s", remote_path)
                 t0 = time.monotonic()
+                # storbinary() sends TYPE I; this manual transfer has to as well,
+                # or the file goes in the FTP default type, ASCII (or the TYPE A
+                # an earlier LIST left on the session), and a server that applies
+                # it rewrites the line-ending bytes of a 3MF or firmware file
+                # (#3853). Printers already get TYPE I from every download. A
+                # 4xx/5xx reply raises like any other FTP error here; sendcmd,
+                # not voidcmd, so tests that replace voidresp() are unaffected.
+                self._ftp.sendcmd("TYPE I")
                 conn = self._ftp.transfercmd(f"STOR {remote_path}")
                 logger.info(
                     "FTP data channel ready in %.1fs (PASV + TLS handshake)",
@@ -1547,7 +1555,7 @@ def _size_on_new_connection(client: BambuFTPClient, remote_path: str) -> int | N
         fresh.disconnect()
 
 
-def describe_upload_failure(failure: FtpFailure | None) -> str:
+def describe_upload_failure(failure: FtpFailure | None, *, no_card: bool = False) -> str:
     """One sentence for the operator, chosen from what actually went wrong.
 
     Every upload failure used to get the same one: "Failed to upload file to
@@ -1562,7 +1570,13 @@ def describe_upload_failure(failure: FtpFailure | None) -> str:
     where nothing here can say more, this says so and points at the log rather
     than picking a plausible cause. A wrong instruction costs more than a
     vague one: it sends someone to work on hardware that is fine.
+
+    *no_card* is the printer saying its card slot is empty (#3993): then a
+    refused path or a refused file is the card, and that is what to say. A
+    P1S without one answered 550, which reads as a path problem otherwise.
     """
+    if no_card and failure is not None and failure.kind in (FtpFailureKind.NOT_FOUND, FtpFailureKind.STORAGE):
+        return "The printer reports no SD card. Check that the card is inserted and detected on the printer."
     if failure is None:
         return (
             "Could not upload the file to the printer. See the server log for the reason — "
@@ -2353,6 +2367,51 @@ async def list_files_result_async(
     return FileListResult(files=[dict(f) for f in result.files], available=result.available, missing=result.missing)
 
 
+async def list_directories_result_async(
+    ip_address: str,
+    access_code: str,
+    paths: list[str],
+    timeout: float = 30.0,
+    socket_timeout: float | None = None,
+    printer_model: str | None = None,
+) -> dict[str, FileListResult]:
+    """List several directories over one connection (#4008).
+
+    Each path gets its own result, as :func:`list_files_result_async` would
+    give it: a listing, ``missing`` for a 550, or unavailable. Walking them one
+    connection each cost a printer four sessions a round, and an X2D's file
+    service hung inside such bursts. A transport failure ends the walk: the
+    paths not yet listed are unavailable, not missing.
+    """
+    loop = asyncio.get_event_loop()
+    connected = threading.Event()
+
+    def _list() -> dict[str, FileListResult]:
+        results = {path: FileListResult(files=[], available=False) for path in paths}
+        client = BambuFTPClient(ip_address, access_code, timeout=socket_timeout, printer_model=printer_model)
+        if not client.connect():
+            return results
+        connected.set()
+        try:
+            for path in paths:
+                try:
+                    results[path] = FileListResult(files=client.list_files(path, raise_on_error=True), available=True)
+                except ftplib.error_perm as e:
+                    results[path] = FileListResult(files=[], available=False, missing=str(e).startswith("550"))
+                except (OSError, ftplib.Error):
+                    break
+        finally:
+            client.disconnect()
+        return results
+
+    try:
+        return await asyncio.wait_for(loop.run_in_executor(_ftp_executor, _list), timeout=timeout)
+    except TimeoutError:
+        logger.warning("FTP listing of %s timed out after %ss", ", ".join(paths), timeout)
+        _record_ftps_stall(ip_address, "listing timed out")
+        return {path: FileListResult(files=[], available=False, timed_out=connected.is_set()) for path in paths}
+
+
 async def find_remote_file_async(
     ip_address: str,
     access_code: str,
@@ -2620,6 +2679,35 @@ async def remote_file_settled(
     return True
 
 
+async def _timelapse_delete_enabled(remote_path: str = "", printer_name: str = "") -> bool:
+    """Whether archived timelapses are deleted from the printer (#2842); off unless turned on.
+
+    A setting that cannot be read keeps the video: the delete cannot be undone.
+    """
+    try:
+        from backend.app.api.routes.settings import get_setting
+        from backend.app.core.database import async_session
+
+        async with async_session() as db:
+            value = await get_setting(db, "delete_timelapse_from_printer")
+    except Exception as exc:  # noqa: BLE001 — a settings probe must not raise into the attach flow
+        logger.warning(
+            "[TIMELAPSE] Keeping %s on printer %s: could not read the delete setting: %s",
+            remote_path,
+            printer_name,
+            exc,
+        )
+        return False
+    if value is not None and value.lower() == "true":
+        return True
+    logger.info(
+        "[TIMELAPSE] Keeping %s on printer %s: deleting timelapses after archiving is turned off",
+        remote_path,
+        printer_name,
+    )
+    return False
+
+
 async def delete_archived_timelapse(
     ip_address: str,
     access_code: str,
@@ -2648,6 +2736,11 @@ async def delete_archived_timelapse(
     diff still excludes that filename next time because it is attached to an
     archive, and nothing else in the flow cares. Returns True only on an actual
     delete or a 550 (already gone).
+
+    Nothing is deleted while the "Delete timelapses from the printer after
+    archiving" setting is off (#2842): some users move the videos off the card
+    themselves. Keeping them does not upset the matching, which diffs against
+    the videos on the card when the print started.
     """
     if not verified:
         logger.warning(
@@ -2655,6 +2748,8 @@ async def delete_archived_timelapse(
             remote_path,
             printer_name,
         )
+        return False
+    if not await _timelapse_delete_enabled(remote_path, printer_name):
         return False
 
     for attempt in range(1, 4):
@@ -2740,6 +2835,7 @@ async def with_ftp_retry(
     operation_name: str = "FTP operation",
     non_retry_exceptions: tuple[type[BaseException], ...] = (),
     cooloff_ip: str | None = None,
+    stall_ip: str | None = None,
     **kwargs,
 ) -> T | None:
     """Execute FTP operation with retry logic.
@@ -2755,6 +2851,13 @@ async def with_ftp_retry(
             early. Pass it from any caller that respects the cool-off; leave it
             unset for one that opted out, or the loop would stop on a gate its
             own attempts are ignoring (#2898).
+        stall_ip: printer IP whose file-service stall cool-off should end the
+            loop early: the printer accepted a connection and then went silent,
+            a TLS handshake timing out for one (#3474). Each further attempt
+            would hang for the whole socket timeout and can leave the printer
+            holding another session, until it refuses every connection with
+            421 (#3790). Pass it from an unattended caller that tries again
+            later anyway; one a user is waiting on keeps its retries.
         **kwargs: Keyword arguments for the operation
 
     Returns:
@@ -2804,6 +2907,16 @@ async def with_ftp_retry(
                     attempt + 1,
                     max_retries + 1,
                     cooloff_ip,
+                )
+                break
+            if stall_ip and _ftps_stalled(stall_ip):
+                logger.warning(
+                    "%s: stopping after attempt %s/%s — %s stopped answering on its file service, "
+                    "so further attempts would hang on it too",
+                    operation_name,
+                    attempt + 1,
+                    max_retries + 1,
+                    stall_ip,
                 )
                 break
             logger.info("%s will retry in %ss...", operation_name, retry_delay)

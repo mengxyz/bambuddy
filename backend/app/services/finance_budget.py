@@ -163,15 +163,23 @@ async def validate_print_budget(
     exclude_queue_item_id: int | None = None,
     exclude_reservation_source_type: str | None = None,
     exclude_reservation_source_id: int | None = None,
+    check_access: bool = True,
 ) -> None:
-    """Validate that a print can be assigned to a cost center budget."""
+    """Validate that a print can be assigned to a cost center budget.
+
+    ``check_access=False`` skips the caller's right to use the center and keeps
+    every other check: a queue edit that leaves the job on its center (#4026)
+    re-checks the budget, not who may bill it.
+    """
     if not await is_billing_enabled(db):
         return
 
     if cost_center_id is None:
         raise HTTPException(status_code=400, detail="Cost center is required when billing is enabled")
 
-    if estimated_cost is None or estimated_cost <= 0:
+    # 0 is an estimate: a reprint mapped only to spools priced 0 costs
+    # nothing and is charged nothing (#3580). No estimate is None.
+    if estimated_cost is None or estimated_cost < 0:
         raise HTTPException(status_code=400, detail="Estimated cost is required for cost center prints")
 
     center = await db.scalar(select(CostCenter).where(CostCenter.id == cost_center_id).with_for_update())
@@ -180,7 +188,7 @@ async def validate_print_budget(
     if not center.is_active:
         raise HTTPException(status_code=400, detail="Cost center is inactive")
 
-    if current_user is not None and not current_user.is_admin:
+    if check_access and current_user is not None and not current_user.is_admin:
         if center.is_private:
             if center.owner_user_id != current_user.id:
                 raise HTTPException(status_code=403, detail="You cannot print with this private cost center")

@@ -10,7 +10,7 @@ from backend.app.utils.printer_models import normalize_printer_model, normalize_
 
 DEVICE_IMAGE_SIZE = 165
 _ARTWORK_MODELS = frozenset(
-    ("a1", "a1f", "a1mini", "a2l", "h2c", "h2d", "h2dpro", "h3c", "p1p", "p1s", "p2s", "x1c", "x1e", "x2d")
+    ("a1", "a1f", "a1mini", "a2l", "h2c", "h2d", "h2dpro", "h3c", "p1p", "p1s", "p2s", "p3c", "x1c", "x1e", "x2d")
 )
 _ARTWORK_ALIASES = {"h2s": "o1s", "x1": "x1c", "x1carbon": "x1c"}
 

@@ -10,6 +10,7 @@ import { useToast } from '../contexts/ToastContext';
 import { useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { NumberInput } from './NumberInput';
+import { NO_AUTOFILL, NO_AUTOFILL_SECRET } from '../utils/noAutofill';
 
 const SECURITY_PORT_MAP: Record<string, number> = {
   starttls: 587,
@@ -287,6 +288,7 @@ export function EmailSettings() {
                     {t('settings.email.username') || 'Username'}
                   </label>
                   <input
+                    {...NO_AUTOFILL}
                     type="text"
                     value={smtpSettings.smtp_username || ''}
                     onChange={(e) => setSMTPSettings({ ...smtpSettings, smtp_username: e.target.value })}
@@ -300,10 +302,11 @@ export function EmailSettings() {
                     {t('settings.email.password') || 'Password'}
                   </label>
                   <input
+                    {...NO_AUTOFILL_SECRET}
                     type="password"
                     value={smtpSettings.smtp_password || ''}
                     onChange={(e) => setSMTPSettings({ ...smtpSettings, smtp_password: e.target.value })}
-                    placeholder={existingSettings ? '••••••••' : 'App password'}
+                    placeholder={existingSettings ? '••••••••' : t('emailSettings.placeholders.appPassword')}
                     disabled={!smtpSettings.smtp_auth_enabled}
                     className={smtpSettings.smtp_auth_enabled ? inputClasses : disabledInputClasses}
                   />
@@ -381,7 +384,7 @@ export function EmailSettings() {
                     type="text"
                     value={smtpSettings.smtp_from_name}
                     onChange={(e) => setSMTPSettings({ ...smtpSettings, smtp_from_name: e.target.value })}
-                    placeholder="BamBuddy"
+                    placeholder={t('emailSettings.placeholders.fromName')}
                     className={inputClasses}
                   />
                 </div>

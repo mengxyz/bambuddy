@@ -99,7 +99,7 @@ Both docs repos can be edited directly in the browser, no `git clone` required:
 ### Prerequisites
 
 - Python 3.11+
-- Node.js 20+
+- Node.js 22.12+
 - npm
 
 ### Backend Setup
@@ -292,6 +292,14 @@ function MyComponent() {
 - Always add keys to **every** locale to maintain parity, with real translations rather than English placeholders — the check flags leaves that are identical to `en`
 - Run `npm run test:run` before pushing — it chains the parity check, which CI runs too. Plain `npm test` is vitest in watch mode and skips it
 - If you find structural inconsistencies between locales, fix them — different key paths cause silent fallback to English
+
+### Language Conventions
+
+**German (`de.ts`)**
+
+- Address the user formally with "Sie", never "du" — imperatives included: "Wählen Sie einen Drucker", not "Wähle einen Drucker"
+- Use the established terms: *Druckbett* (heated bed), *Druckplatte* (removable build plate), *Platte* (a plate of a project), *Slot* (AMS slot), *geslict* (sliced)
+- Word progress messages in the passive: "Wird geladen...", not "Laden..." or "Lade..."
 
 ## Authentication & Permissions
 

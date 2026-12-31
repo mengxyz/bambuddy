@@ -8,7 +8,8 @@ import {
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Droplets, Copy, Check, Settings2, Package, Unlink } from 'lucide-react';
+import { Droplets, Copy, Check, Settings2, Package, Unlink, Tag } from 'lucide-react';
+import { isBambuLabBrand } from '../utils/amsHelpers';
 import { isLightColor, resolveSpoolColorName } from '../utils/colors';
 import { buildFilamentBackground, parseStops } from './filamentSwatchHelpers';
 
@@ -37,6 +38,12 @@ interface SpoolmanConfig {
 interface InventoryConfig {
   onAssignSpool?: () => void;
   onUnassignSpool?: () => void;
+  /** An RFID slot no spool is assigned to: link its tag to a spool already in
+   *  the inventory, e.g. after the unknown-tag prompt was missed (#3658). */
+  onLinkExistingSpool?: () => void;
+  /** The assigned spool got the slot's tag by an automatic match: give the tag
+   *  to the right spool instead (#3658). */
+  onMoveTag?: () => void;
   // `subtype` is part of the spool's name, not decoration: "PLA" and "PLA Wood"
   // are different filaments, and a card that prints only the material tells the
   // user their wood-filled roll is plain PLA (the display-side half of #2902).
@@ -294,7 +301,7 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
       window.removeEventListener('scroll', compute, true);
       window.removeEventListener('resize', compute);
     };
-  }, [isVisible]);
+  }, [isVisible, triggerRef, cardRef]);
 
   // Get fill bar color based on percentage
   const getFillColor = (fill: number): string => {
@@ -332,6 +339,10 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
       )
     : null;
   const assignedRemainingWeight = inventory?.assignedSpool?.remainingWeightGrams ?? null;
+  // A read tag is Bambu's; without one (the external slot has no reader) the
+  // assigned spool's brand says it (#4027). The preset does not: a Bambu preset
+  // on another maker's spool is common.
+  const isBambuLab = data.vendor === 'Bambu Lab' || isBambuLabBrand(inventory?.assignedSpool?.brand);
 
   // The header paints the spool's own swatch whenever the spool describes more
   // than one colour, or any surface effect (#2967). Telemetry cannot: a tray
@@ -441,11 +452,11 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
               {/* Vendor badge - solid background for visibility on any color */}
               <div className={`
                 absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider
-                ${data.vendor === 'Bambu Lab'
+                ${isBambuLab
                   ? 'bg-black/60 text-white'
                   : 'bg-black/50 text-white/90'}
               `}>
-                {data.vendor === 'Bambu Lab' ? 'BBL' : 'GEN'}
+                {isBambuLab ? 'BBL' : 'GEN'}
               </div>
             </div>
 
@@ -480,7 +491,8 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
                   </span>
                   <span className="text-xs text-white font-semibold flex items-center gap-1">
                     <span>{data.fillLevel !== null ? `${data.fillLevel}%` : '—'}</span>
-                    {assignedRemainingWeight !== null && data.fillLevel !== null && (
+                    {/* The grams are the spool record's: beside an AMS reading they can contradict it (#3738). */}
+                    {assignedRemainingWeight !== null && data.fillLevel !== null && data.fillSource !== 'ams' && (
                       <span className="text-[9px] text-bambu-gray font-normal">• {assignedRemainingWeight}g</span>
                     )}
                   </span>
@@ -516,7 +528,7 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
                           handleCopyUuid();
                         }}
                         className="flex items-center gap-1 text-xs text-bambu-gray hover:text-white transition-colors"
-                        title="Copy spool UUID"
+                        title={t('filamentHoverCard.copySpoolUuid')}
                       >
                         <span className="font-mono text-[10px] truncate max-w-[80px]">
                           {data.trayUuid.slice(0, 8)}...
@@ -602,6 +614,20 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
                           {t('inventory.openInInventory')}
                         </button>
                       )}
+                      {inventory.onMoveTag && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            triggerRef.current?.focus();
+                            dismiss();
+                            inventory.onMoveTag?.();
+                          }}
+                          className="w-full flex items-center justify-start gap-1.5 px-2 py-1.5 text-xs font-medium text-left rounded transition-colors bg-bambu-blue/20 hover:bg-bambu-blue/40 text-bambu-blue"
+                        >
+                          <Tag className="w-3.5 h-3.5 shrink-0" />
+                          {t('inventory.rfidLink.wrongSpoolMoveTag')}
+                        </button>
+                      )}
                       {inventory.onUnassignSpool && (
                         <button
                           onClick={(e) => {
@@ -616,6 +642,22 @@ export function FilamentHoverCard({ data, children, disabled, className = '', sp
                         </button>
                       )}
                     </>
+                  ) : inventory.onLinkExistingSpool ? (
+                    // An RFID slot can't take a plain assignment (its tag decides
+                    // the spool), so the disabled Assign button gives way to the
+                    // action that links the tag.
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        triggerRef.current?.focus();
+                        dismiss();
+                        inventory.onLinkExistingSpool?.();
+                      }}
+                      className="w-full flex items-center justify-start gap-1.5 px-2 py-1.5 text-xs font-medium text-left rounded transition-colors bg-bambu-blue/20 hover:bg-bambu-blue/40 text-bambu-blue"
+                    >
+                      <Tag className="w-3.5 h-3.5 shrink-0" />
+                      {t('inventory.rfidLink.linkExisting')}
+                    </button>
                   ) : inventory.onAssignSpool ? (
                     <button
                       onClick={inventory.isAssigned ? undefined : (e) => {
@@ -691,8 +733,10 @@ interface EmptySlotHoverCardProps {
   kind?: 'physical' | 'reset';
   /** A spool assigned in Bambuddy to a slot the printer reports loaded but
    *  blank -- typically one swapped in mid-print, which the printer will not
-   *  take a configuration for until the print is over (#3434). */
-  assigned?: { label: string; colorHex?: string | null; onUnassign?: () => void };
+   *  take a configuration for until the print is over (#3434). `notLoaded`: a
+   *  dryer slot the printer reports empty, the spool put in without feeding
+   *  its filament, which drying still counts (#3892). */
+  assigned?: { label: string; colorHex?: string | null; notLoaded?: boolean; onUnassign?: () => void };
 }
 
 export function EmptySlotHoverCard({ children, className = '', configureSlot, onAssignSpool, actions, kind, assigned }: EmptySlotHoverCardProps) {
@@ -727,7 +771,7 @@ export function EmptySlotHoverCard({ children, className = '', configureSlot, on
       window.removeEventListener('scroll', compute, true);
       window.removeEventListener('resize', compute);
     };
-  }, [isVisible]);
+  }, [isVisible, triggerRef, cardRef]);
 
   return (
     <div
@@ -757,11 +801,13 @@ export function EmptySlotHoverCard({ children, className = '', configureSlot, on
                 <div className="flex items-center gap-1.5 text-white whitespace-nowrap">
                   <span
                     className="w-2.5 h-2.5 rounded-full border border-amber-500 border-dashed flex-shrink-0"
-                    style={{ backgroundColor: assigned.colorHex ? `#${assigned.colorHex.slice(0, 6)}` : 'transparent' }}
+                    // The whole RRGGBBAA, as the filled slot's card draws it: a
+                    // clear spool keeps its alpha instead of turning black (#1545).
+                    style={{ backgroundColor: assigned.colorHex ? `#${assigned.colorHex.replace('#', '')}` : 'transparent' }}
                   />
                   {assigned.label}
                 </div>
-                <div className="text-amber-400 max-w-[14rem]">{t('ams.assignedNotConfigured')}</div>
+                <div className="text-amber-400 max-w-[14rem]">{t(assigned.notLoaded ? 'printers.drying.notLoadedTitle' : 'ams.assignedNotConfigured')}</div>
               </div>
             ) : (
               <div className="px-3 py-1.5 text-xs text-bambu-gray whitespace-nowrap">

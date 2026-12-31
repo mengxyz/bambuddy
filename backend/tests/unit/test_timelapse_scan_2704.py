@@ -24,6 +24,7 @@ import pytest
 
 from backend.app.core.printer_scope import ALL_PRINTERS
 from backend.app.services.bambu_ftp import FileListResult
+from backend.tests.timelapse_listing import directories_from_files, directories_from_results
 
 logger = logging.getLogger(__name__)
 
@@ -261,6 +262,12 @@ class TestDeleteIsBestEffort:
     """A printer that refuses the delete must not break the flow — the video
     is already in the archive, and the diff excludes it by name from then on."""
 
+    @pytest.fixture(autouse=True)
+    def _delete_turned_on(self):
+        # The setting (#2842) is on by default; these tests have no database to read it from.
+        with patch("backend.app.services.bambu_ftp._timelapse_delete_enabled", AsyncMock(return_value=True)):
+            yield
+
     @pytest.mark.asyncio
     async def test_reports_success_on_delete(self):
         from backend.app.services.bambu_ftp import DeleteResult, delete_archived_timelapse
@@ -321,6 +328,7 @@ class TestBaselineIsPersisted:
                 "backend.app.services.bambu_ftp.list_files_result_async",
                 new=AsyncMock(return_value=FileListResult([_video("a.avi"), _video("b.avi")], True)),
             ),
+            patch("backend.app.services.bambu_ftp.list_directories_result_async", new=directories_from_results()),
         ):
             await _capture_timelapse_baseline_at_start(_printer(), 1, logger, archive_id=7)
 
@@ -340,6 +348,7 @@ class TestBaselineIsPersisted:
                 "backend.app.services.bambu_ftp.list_files_result_async",
                 new=AsyncMock(return_value=FileListResult([_video("a.avi")], True)),
             ),
+            patch("backend.app.services.bambu_ftp.list_directories_result_async", new=directories_from_results()),
         ):
             await _capture_timelapse_baseline_at_start(_printer(), 1, logger)
 
@@ -361,6 +370,7 @@ class TestBaselineIsPersisted:
             patch(
                 "backend.app.services.bambu_ftp.list_files_result_async", new=AsyncMock(side_effect=OSError("ftp down"))
             ),
+            patch("backend.app.services.bambu_ftp.list_directories_result_async", new=directories_from_results()),
         ):
             await _capture_timelapse_baseline_at_start(_printer(), 1, logger, archive_id=7)
 
@@ -381,6 +391,7 @@ class TestManualScanUsesTheBaseline:
         a.filename = "mops.3mf"
         a.timelapse_path = None
         a.timelapse_baseline = baseline
+        a.timelapse_baseline_sizes = None
         a.started_at = datetime(2026, 7, 28, 20, 30, tzinfo=timezone.utc)
         a.completed_at = datetime(2026, 7, 28, 21, 19, tzinfo=timezone.utc)
         a.created_at = a.completed_at
@@ -409,6 +420,7 @@ class TestManualScanUsesTheBaseline:
             ),
             patch("backend.app.api.routes.archives.ArchiveService", return_value=service),
             patch("backend.app.services.bambu_ftp.list_files_async", AsyncMock(return_value=listing)),
+            patch("backend.app.services.bambu_ftp.list_directories_result_async", new=directories_from_files()),
             patch(
                 "backend.app.services.bambu_ftp.get_ftp_retry_settings",
                 AsyncMock(return_value=(False, 3, 2, 30)),
@@ -712,6 +724,7 @@ class TestStaleBaselineCannotSurvive:
             patch(
                 "backend.app.services.bambu_ftp.list_files_result_async", new=AsyncMock(side_effect=OSError("ftp down"))
             ),
+            patch("backend.app.services.bambu_ftp.list_directories_result_async", new=directories_from_results()),
         ):
             await _capture_timelapse_baseline_at_start(_printer(), 1, logger, archive_id=7)
 
@@ -732,6 +745,7 @@ class TestStaleBaselineCannotSurvive:
                 "backend.app.services.bambu_ftp.list_files_result_async",
                 new=AsyncMock(return_value=FileListResult([_video("now_on_the_printer.avi")], True)),
             ),
+            patch("backend.app.services.bambu_ftp.list_directories_result_async", new=directories_from_results()),
         ):
             await _capture_timelapse_baseline_at_start(_printer(), 1, logger, archive_id=7)
 
@@ -750,9 +764,12 @@ class TestFileMustHaveStoppedGrowing:
     async def test_same_size_afterwards_is_settled(self):
         from backend.app.services.bambu_ftp import remote_file_settled
 
-        with patch(
-            "backend.app.services.bambu_ftp.list_files_async",
-            AsyncMock(return_value=[_video("v.avi", size=4096)]),
+        with (
+            patch(
+                "backend.app.services.bambu_ftp.list_files_async",
+                AsyncMock(return_value=[_video("v.avi", size=4096)]),
+            ),
+            patch("backend.app.services.bambu_ftp.list_directories_result_async", new=directories_from_files()),
         ):
             assert await remote_file_settled("1.2.3.4", "code", "/timelapse/v.avi", 4096) is True
 
@@ -761,9 +778,12 @@ class TestFileMustHaveStoppedGrowing:
         """We hold a prefix of the video, not the video."""
         from backend.app.services.bambu_ftp import remote_file_settled
 
-        with patch(
-            "backend.app.services.bambu_ftp.list_files_async",
-            AsyncMock(return_value=[_video("v.avi", size=9000)]),
+        with (
+            patch(
+                "backend.app.services.bambu_ftp.list_files_async",
+                AsyncMock(return_value=[_video("v.avi", size=9000)]),
+            ),
+            patch("backend.app.services.bambu_ftp.list_directories_result_async", new=directories_from_files()),
         ):
             assert await remote_file_settled("1.2.3.4", "code", "/timelapse/v.avi", 4096) is False
 
@@ -772,9 +792,12 @@ class TestFileMustHaveStoppedGrowing:
         """Nothing left that can grow, and nothing left to delete either."""
         from backend.app.services.bambu_ftp import remote_file_settled
 
-        with patch(
-            "backend.app.services.bambu_ftp.list_files_async",
-            AsyncMock(return_value=[_video("something_else.avi")]),
+        with (
+            patch(
+                "backend.app.services.bambu_ftp.list_files_async",
+                AsyncMock(return_value=[_video("something_else.avi")]),
+            ),
+            patch("backend.app.services.bambu_ftp.list_directories_result_async", new=directories_from_files()),
         ):
             assert await remote_file_settled("1.2.3.4", "code", "/timelapse/v.avi", 4096) is True
 
@@ -783,7 +806,10 @@ class TestFileMustHaveStoppedGrowing:
         """ "Could not check" must not read as "safe to delete"."""
         from backend.app.services.bambu_ftp import remote_file_settled
 
-        with patch("backend.app.services.bambu_ftp.list_files_async", AsyncMock(return_value=[])):
+        with (
+            patch("backend.app.services.bambu_ftp.list_files_async", AsyncMock(return_value=[])),
+            patch("backend.app.services.bambu_ftp.list_directories_result_async", new=directories_from_files()),
+        ):
             assert await remote_file_settled("1.2.3.4", "code", "/timelapse/v.avi", 4096) is False
 
     @pytest.mark.asyncio
